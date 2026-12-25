@@ -1,0 +1,49 @@
+plugins {
+    id 'org.jetbrains.kotlin.plugin.serialization'
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.plugin.compose'
+    id 'com.google.devtools.ksp'
+}
+android {
+    namespace 'com.salt.video'
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
+    defaultConfig {
+        applicationId 'io.github.qiu9011.saltvideo'
+        minSdk 31
+        targetSdk 37
+        versionCode 1
+        versionName '0.2.0-dev'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    buildFeatures { compose true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+        coreLibraryDesugaringEnabled = true
+    }
+    packaging { resources { excludes += ['META-INF/DEPENDENCIES','META-INF/INDEX.LIST','META-INF/io.netty.versions.properties'] } }
+}
+ksp { arg('room.schemaLocation', "$projectDir/schemas") }
+dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+    implementation platform('androidx.compose:compose-bom:2026.11.01')
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended:1.7.8'
+    implementation 'androidx.activity:activity-compose:1.13.0'
+    implementation 'androidx.fragment:fragment:1.8.9'
+    implementation 'io.github.moriafly:salt-ui:3.1.0'
+    implementation 'io.github.moriafly:salt-ui-navigation:3.1.0'
+    implementation 'androidx.navigation3:navigation3-ui:1.2.2'
+    implementation 'io.github.carguo:gsyvideoplayer-exo2:15.0.0'
+    implementation 'androidx.media3:media3-datasource-okhttp:1.10.1'
+    implementation 'androidx.media3:media3-session:1.10.1'
+    implementation 'androidx.room:room-runtime:2.8.5'
+    ksp 'androidx.room:room-compiler:2.8.5'
+    implementation 'androidx.datastore:datastore-preferences:1.2.1'
+    implementation 'io.coil-kt.coil3:coil-compose:3.6.3'
+    implementation 'io.coil-kt.coil3:coil-video:3.6.3'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'com.hierynomus:smbj:0.14.0'
+    implementation 'commons-net:commons-net:3.12.0'
+    testImplementation 'junit:junit:4.13.2'
+}

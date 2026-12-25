@@ -1,0 +1,177 @@
+package com.salt.video
+
+import android.Manifest
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.Context
+import android.content.pm.PackageManager.PERMISSION_GRANTED
+import android.net.Uri
+import android.os.Build
+import android.provider.BaseColumns
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
+import android.provider.MediaStore
+import android.provider.MediaStore.MediaColumns
+import java.text.Collator
+import java.util.Locale
+
+internal enum class VideoAccess { Full, Selected, Denied }
+
+internal fun Context.videoAccess(): VideoAccess {
+    val permission = if (Build.VERSION.SDK_INT >= 33) {
+        Manifest.permission.READ_MEDIA_VIDEO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    return when {
+        checkSelfPermission(permission) == PERMISSION_GRANTED -> VideoAccess.Full
+        Build.VERSION.SDK_INT >= 34 && checkSelfPermission(
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+        ) == PERMISSION_GRANTED -> VideoAccess.Selected
+        else -> VideoAccess.Denied
+    }
+}
+
+private val mediaColumns = arrayOf(
+    BaseColumns._ID, MediaColumns.DISPLAY_NAME, MediaColumns.RELATIVE_PATH,
+    MediaColumns.DURATION, MediaColumns.DATE_MODIFIED,
+)
+
+internal fun mediaCollection(volume: String): Uri = MediaStore.Video.Media.getContentUri(volume)
+
+internal fun ContentResolver.readMedia(volume: String): List<IndexedVideo> {
+    val collection = mediaCollection(volume)
+    val cursor = checkNotNull(query(collection, mediaColumns, null, null, null))
+    return cursor.use {
+        val id = it.getColumnIndexOrThrow(BaseColumns._ID)
+        val title = it.getColumnIndexOrThrow(MediaColumns.DISPLAY_NAME)
+        val folder = it.getColumnIndexOrThrow(MediaColumns.RELATIVE_PATH)
+        val duration = it.getColumnIndexOrThrow(MediaColumns.DURATION)
+        val modified = it.getColumnIndexOrThrow(MediaColumns.DATE_MODIFIED)
+        buildList {
+            while (it.moveToNext()) {
+                val mediaId = it.getLong(id)
+                add(
+                    IndexedVideo(
+                        source = "media:$volume",
+                        uri = ContentUris.withAppendedId(collection, mediaId).toString(),
+                        title = it.getString(title)?.takeIf(String::isNotBlank) ?: "视频 $mediaId",
+                        folder = it.getString(folder).orEmpty().trim('/'),
+                        duration = it.getLong(duration).coerceAtLeast(0),
+                        modified = it.getLong(modified).coerceAtLeast(0) * 1000,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+private data class DocumentFolder(val id: String, val path: String)
+
+private val documentColumns = arrayOf(
+    Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
+    Document.COLUMN_LAST_MODIFIED,
+)
+
+internal fun ContentResolver.readTree(tree: Uri, watched: MutableSet<Uri>): List<IndexedVideo> {
+    val rootId = DocumentsContract.getTreeDocumentId(tree)
+    val rootUri = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+    watched.add(rootUri)
+    val folderName = checkNotNull(query(
+        rootUri, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null,
+    )).use {
+        check(it.moveToFirst()) { "Folder is unavailable" }
+        it.getString(0)?.takeIf(String::isNotBlank) ?: "文件夹"
+    }
+    val source = tree.toString()
+    val pending = ArrayDeque<DocumentFolder>()
+    val visited = HashSet<String>()
+    val result = linkedMapOf<String, IndexedVideo>()
+    pending.add(DocumentFolder(rootId, folderName))
+    while (pending.isNotEmpty()) {
+        val (parentId, path) = pending.removeFirst()
+        if (!visited.add(parentId)) continue
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
+        watched.add(children)
+        val cursor = checkNotNull(query(children, documentColumns, null, null, null))
+        cursor.use {
+            it.notificationUris?.let(watched::addAll)
+            check(!it.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) { "Folder is still loading" }
+            val id = it.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
+            val title = it.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
+            val mime = it.getColumnIndex(Document.COLUMN_MIME_TYPE)
+            val modified = it.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
+            while (it.moveToNext()) {
+                val documentId = it.getString(id)?.takeIf(String::isNotBlank) ?: continue
+                val type = if (mime >= 0) it.getString(mime) else null
+                val name = (if (title >= 0) it.getString(title) else null)
+                    ?.takeIf(String::isNotBlank) ?: documentId.substringAfterLast('/')
+                if (type == Document.MIME_TYPE_DIR) {
+                    pending.add(DocumentFolder(documentId, "$path/$name"))
+                } else if (isVideoDocument(type, name)) {
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(tree, documentId).toString()
+                    result[uri] = IndexedVideo(
+                        source, uri, name, path, 0,
+                        if (modified >= 0) it.getLong(modified).coerceAtLeast(0) else 0,
+                    )
+                }
+            }
+        }
+    }
+    return result.values.toList()
+}
+
+private val videoExtensions = setOf(
+    "3g2", "3gp", "asf", "avi", "divx", "f4v", "flv", "m2ts", "m4v", "mkv", "mov", "mp4",
+    "mpe", "mpeg", "mpg", "mts", "ogv", "rm", "rmvb", "ts", "vob", "webm", "wmv",
+)
+
+internal fun isVideoDocument(mimeType: String?, name: String): Boolean {
+    val type = mimeType?.lowercase(Locale.ROOT)
+    return when {
+        type?.startsWith("video/") == true -> true
+        type == "application/x-matroska" || type == "application/vnd.rn-realmedia" -> true
+        type == null || type.isBlank() || type == "application/octet-stream" ->
+            name.substringAfterLast('.', "").lowercase(Locale.ROOT) in videoExtensions
+        else -> false
+    }
+}
+
+internal class NaturalVideoOrder : Comparator<Clip> {
+    private val collator = Collator.getInstance(Locale.SIMPLIFIED_CHINESE).apply {
+        strength = Collator.PRIMARY
+    }
+    private val runs = Regex("\\p{Nd}+|[^\\p{Nd}]+")
+
+    override fun compare(a: Clip, b: Clip): Int = compareNames(a.title, b.title)
+        .takeIf { it != 0 } ?: compareNames(a.folder, b.folder)
+        .takeIf { it != 0 } ?: a.uri.compareTo(b.uri)
+
+    private fun compareNames(left: String, right: String): Int {
+        val a = runs.findAll(left).iterator()
+        val b = runs.findAll(right).iterator()
+        while (a.hasNext() && b.hasNext()) {
+            val x = a.next().value
+            val y = b.next().value
+            val result = if (x[0].isDigit() && y[0].isDigit()) {
+                compareDigits(x, y)
+            } else {
+                collator.compare(x, y)
+            }
+            if (result != 0) return result
+        }
+        return a.hasNext().compareTo(b.hasNext())
+    }
+
+    private fun compareDigits(left: String, right: String): Int {
+        val a = left.map(Char::digitToInt).dropWhile { it == 0 }
+        val b = right.map(Char::digitToInt).dropWhile { it == 0 }
+        val length = a.size.compareTo(b.size)
+        if (length != 0) return length
+        for (index in a.indices) {
+            val digit = a[index].compareTo(b[index])
+            if (digit != 0) return digit
+        }
+        return left.length.compareTo(right.length)
+    }
+}
