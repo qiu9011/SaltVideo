@@ -12,10 +12,17 @@ import androidx.activity.*
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.foundation.layout.Box
+import kotlin.math.roundToInt
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -77,14 +84,32 @@ class MainActivity : ComponentActivity() {
                     surface=Color(0xff1b1c20),surfaceContainer=Color(0xff20232a),primaryContainer=Color(0xff173c68),onPrimaryContainer=Color(0xffcfe5ff),secondaryContainer=Color(0xff26354c)) else lightColorScheme(primary=accent,background=Color(0xfff5f6fa),
                     surface=Color.White,surfaceContainer=Color(0xffedf1f7),surfaceContainerLow=Color(0xfff0f3f8),surfaceContainerHigh=Color(0xffe5ebf4),secondaryContainer=Color(0xffe4ecfa),primaryContainer=Color(0xffdceaff),onPrimaryContainer=Color(0xff064c9e))) {
                     Surface(color=MaterialTheme.colorScheme.background) {
-                        Home({ q,i -> engine?.open(q,i) },{ file.launch(arrayOf("video/*","audio/*","application/x-matroska")) },
-                            { folder.launch(null) },::ask)
+                        // Keep the back stack, search and network state. Skip layout and drawing behind video.
+                        val covered = now.clip != null
+                        val reveal by animateFloatAsState(if (covered) 0f else 1f,
+                            tween(if (covered) 0 else 190), label = "返回媒体库")
+                        Box(Modifier.graphicsLayer {
+                            alpha = reveal
+                            scaleX = .98f + .02f * reveal
+                            scaleY = scaleX
+                        }.layout { measurable, constraints ->
+                            if (covered) layout(0, 0) {}
+                            else {
+                                val page = measurable.measure(constraints)
+                                layout(page.width, page.height) { page.place(0, 0) }
+                            }
+                        }) {
+                            Home({ q,i -> engine?.open(q,i) },{ file.launch(arrayOf("video/*","audio/*","application/x-matroska")) },
+                                { folder.launch(null) },::ask)
+                        }
                         val active = engine
                         if (active != null && now.clip != null) {
                             BackHandler { active.stop(); if (intent.action == Intent.ACTION_VIEW) finish() }
                             PlayerScreen(active,now,pip,{ active.stop(); if (intent.action == Intent.ACTION_VIEW) finish() }) {
+                                val ratio = now.aspect.coerceIn(1f / 2.38f, 2.38f)
                                 runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder()
-                                    .setAspectRatio(Rational(16,9)).build()) }
+                                    .setAspectRatio(Rational((ratio * 10_000).roundToInt(),10_000)).build()) }
+                                    .onFailure { Toast.makeText(this, "当前无法使用画中画", Toast.LENGTH_SHORT).show() }
                             }
                         }
                     }

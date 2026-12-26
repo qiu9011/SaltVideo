@@ -5,6 +5,14 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -126,7 +134,7 @@ internal fun HomeLibrary(
     }
 
     Column(Modifier.fillMaxSize()) {
-        val tablet = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720
+        val tablet = isWideWindow()
         HomeHeader(if (tablet) "视频" else "椒盐视频", branded = !tablet) {
             FilledTonalIconButton(onClick = search) {
                 Icon(Icons.Rounded.Search, contentDescription = "搜索")
@@ -376,7 +384,7 @@ private fun HomeClipGrid(
     hero: (@Composable () -> Unit)? = null,
 ) {
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720) 206.dp else 146.dp),
+        columns = GridCells.Adaptive(if (isWideWindow()) 206.dp else 146.dp),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 18.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -396,6 +404,14 @@ private fun HomeClipGrid(
 }
 
 @Composable
+private fun Modifier.cardPress(source: MutableInteractionSource): Modifier {
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) .966f else 1f,
+        spring(dampingRatio = .72f, stiffness = 620f), label = "媒体卡片轻按")
+    return graphicsLayer { scaleX = scale; scaleY = scale }
+}
+
+@Composable
 private fun HomeClipCard(
     clip: Clip,
     position: Long,
@@ -405,11 +421,12 @@ private fun HomeClipCard(
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(18.dp)
+    val source = remember { MutableInteractionSource() }
     Column(
-        modifier.fillMaxWidth().clip(shape)
+        modifier.cardPress(source).fillMaxWidth().clip(shape)
             .background(colors.surfaceContainer)
             .border(1.dp, colors.outlineVariant.copy(alpha = 0.4f), shape)
-            .clickable(role = Role.Button, onClickLabel = "播放", onClick = onPlay),
+            .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClickLabel = "播放", onClick = onPlay),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
             HomeThumbnail(clip, Modifier.fillMaxSize())
@@ -494,10 +511,11 @@ private fun HomeThumbnail(clip: Clip, modifier: Modifier = Modifier) {
 @Composable
 private fun HomeResumeCard(clip: Clip, position: Long, onPlay: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val source = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+        Modifier.cardPress(source).fillMaxWidth().clip(RoundedCornerShape(24.dp))
             .background(Brush.horizontalGradient(listOf(colors.primaryContainer, colors.secondaryContainer)))
-            .clickable(role = Role.Button, onClick = onPlay)
+            .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = onPlay)
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -525,9 +543,10 @@ private fun HomeResumeCard(clip: Clip, position: Long, onPlay: () -> Unit) {
 @Composable
 private fun HomeFolderCard(path: String, count: Int, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val source = remember { MutableInteractionSource() }
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainer)
-            .clickable(role = Role.Button, onClick = open).padding(14.dp),
+        Modifier.cardPress(source).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainer)
+            .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClick = open).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Box(
@@ -577,6 +596,12 @@ private fun List<Clip>.sortedForHome(sort: HomeSort): List<Clip> = when (sort) {
 
 private fun homeFolderTitle(path: String): String = path.trimEnd('/', '\\')
     .substringAfterLast('/').substringAfterLast('\\').ifBlank { "未分类" }
+
+@Composable
+private fun isWideWindow(): Boolean {
+    val width = LocalWindowInfo.current.containerSize.width
+    return with(LocalDensity.current) { width.toDp() >= 720.dp }
+}
 
 private fun homeTime(milliseconds: Long): String {
     val seconds = milliseconds.coerceAtLeast(0) / 1_000

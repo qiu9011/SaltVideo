@@ -19,15 +19,19 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import okhttp3.OkHttpClient
 import tv.danmaku.ijk.media.exo2.IjkExo2MediaPlayer
 
-data class Track(val id: Int, val kind: String, val name: String, val selected: Boolean)
+data class Track(val id: Int, val kind: String, val name: String, val selected: Boolean, val external: Boolean = false)
 data class Now(
     val queue: List<Clip> = emptyList(), val index: Int = 0,
     val playing: Boolean = false, val loading: Boolean = false, val ended: Boolean = false,
     val error: String? = null, val position: Long = 0, val duration: Long = 0,
     val tracks: List<Track> = emptyList(), val speed: Double = 1.0,
+    val videoWidth: Int = 0, val videoHeight: Int = 0, val externalSubtitle: String? = null,
     val rendered: Boolean = false, val hdr: Boolean = false, val info: String = "", val aspect: Float = 16f/9, val cues: List<Cue> = emptyList()
 ) { val clip get() = queue.getOrNull(index) }
 
@@ -52,20 +56,36 @@ class Engine(private val service: PlaybackService) {
     private var loaded = false
     private var lastSave = 0L
     private var decoder = ""
+    private var audioDecoder = ""
+    private val controlsVisible = MutableStateFlow(false)
+    fun showControls(visible: Boolean) { controlsVisible.value = visible }
     private var external: MediaItem.SubtitleConfiguration? = null
+    private var selectExternal = false
+    private var restoreAudio: Track? = null
+    private var subtitleJob: Job? = null
+    private val externalId = "salt-external-subtitle"
     private val choices = mutableMapOf<Int,TrackSelectionOverride>()
     private val state get() = ui.value
     private fun publish(s: Now) { ui.value = s; invalidate() }
 
     init {
         scope.launch {
-            while (isActive) {
-                delay(if (state.playing && surface != null) 400 else 1200)
-                val p = player ?: continue
-                if (loaded && state.playing) {
-                    val t = p.currentPosition.coerceAtLeast(0)
-                    ui.value = state.copy(position=t)
-                    if (kotlin.math.abs(t-lastSave) >= 5000) { save(); invalidate() }
+            combine(ui, controlsVisible) { now, visible ->
+                when {
+                    !now.playing || now.loading || now.error != null -> 0L
+                    visible -> 400L
+                    else -> 15_000L
+                }
+            }.distinctUntilChanged().collectLatest { interval ->
+                if (interval == 0L) return@collectLatest
+                while (isActive) {
+                    // The session extrapolates progress between updates. Resume fast ticks on reveal.
+                    if (loaded) {
+                        val t = currentPosition()
+                        ui.value = state.copy(position=t)
+                        if (kotlin.math.abs(t-lastSave) >= 15_000) { save(); invalidate() }
+                    }
+                    delay(interval)
                 }
             }
         }
@@ -82,11 +102,28 @@ class Engine(private val service: PlaybackService) {
     }
     fun save(completed: Boolean = false) {
         if (!loaded) return
-        lastSave = state.position
-        state.clip?.let { Library.save(it.copy(duration=state.duration), state.position, completed) }
+        lastSave = if (completed) state.duration else currentPosition()
+        state.clip?.let { Library.save(it.copy(duration=state.duration), lastSave, completed) }
     }
+    fun currentPosition(): Long =
+        if (loaded) player?.currentPosition?.coerceAtLeast(0) ?: state.position else state.position
+
+    fun droppedFrames(): Int {
+        val counters = player?.backend?.videoDecoderCounters ?: return 0
+        counters.ensureUpdated()
+        return counters.droppedBufferCount
+    }
+
+    fun frameStats(): String? {
+        val counters = player?.backend?.videoDecoderCounters ?: return null
+        counters.ensureUpdated()
+        return "已渲染 ${counters.renderedOutputBufferCount} 帧 · 丢弃 ${counters.droppedBufferCount} 帧"
+    }
+
     private fun releasePlayer() {
         pending?.cancel()
+        subtitleJob?.cancel()
+        subtitleJob = null
         save()
         loaded = false
         val old = player
@@ -94,15 +131,22 @@ class Engine(private val service: PlaybackService) {
         old?.discard()
         choices.clear()
         decoder = ""
+        audioDecoder = ""
     }
-    fun open(queue: List<Clip>, index: Int, at: Long = -1L, keepSubtitle: Boolean = false, softwareRetry: Boolean = false) {
+    fun open(
+        queue: List<Clip>, index: Int, at: Long = -1L, keepSubtitle: Boolean = false,
+        softwareRetry: Boolean = false, play: Boolean = true, rate: Double = 1.0
+    ) {
         if (index !in queue.indices) return
+        restoreAudio = if (keepSubtitle) state.tracks.firstOrNull { it.kind == "audio" && it.selected } else null
         releasePlayer()
         if (!clipIsRemote(queue[index])) NetworkSources.close()
         if (!keepSubtitle) external = null
+        selectExternal = external != null
         val clip = queue[index]
         lastSave = 0
-        publish(Now(queue,index,playing=true,loading=true,duration=clip.duration))
+        publish(Now(queue,index,playing=play,loading=true,duration=clip.duration,
+            externalSubtitle=external?.label,speed=rate))
         pending = scope.launch {
             try {
                 val opts = Prefs.state.value
@@ -121,6 +165,8 @@ class Engine(private val service: PlaybackService) {
                     .build()
                 p.trackSelector = selector
                 p.rendererFactory = DefaultRenderersFactory(service).setEnableDecoderFallback(true)
+                    // Keep device codecs first. FFmpeg handles audio the device cannot decode.
+                    .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                     .setMediaCodecSelector { mime,secure,tunnel ->
                         val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime,secure,tunnel)
                         when {
@@ -139,6 +185,7 @@ class Engine(private val service: PlaybackService) {
                     backend.addListener(listener)
                     backend.addAnalyticsListener(listener)
                     backend.setWakeMode(C.WAKE_MODE_LOCAL)
+                    if (rate != 1.0) p.setSpeed(rate.toFloat(), if (opts.pitch) 1f else rate.toFloat())
                     if (pos > 0) p.seekTo(pos)
                     ui.value = state.copy(position=pos)
                     if (state.playing) {
@@ -160,6 +207,7 @@ class Engine(private val service: PlaybackService) {
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (player !== p) return
             when (playbackState) {
+                Player.STATE_IDLE -> Unit
                 Player.STATE_BUFFERING -> publish(state.copy(loading=true))
                 Player.STATE_READY -> {
                     loaded = true
@@ -169,6 +217,8 @@ class Engine(private val service: PlaybackService) {
                     info()
                 }
                 Player.STATE_ENDED -> {
+                    if ((service.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+                        frameStats()?.let { android.util.Log.d("SaltPlayback", it) }
                     save(true)
                     loaded = false
                     if (Prefs.state.value.continuous && state.index < state.queue.lastIndex) step(1)
@@ -182,9 +232,10 @@ class Engine(private val service: PlaybackService) {
         override fun onPlayerError(error: PlaybackException) {
             if (player !== p) return
             // A decoder can accept configure() and still reject the first Main10 frame.
-            if (!softwareRetry && error.errorCode in 4001..4006) {
+            if (!softwareRetry && error.errorCode in 4001..4006 &&
+                (error as? androidx.media3.exoplayer.ExoPlaybackException)?.rendererFormat?.sampleMimeType?.let(MimeTypes::isVideo) == true) {
                 Handler(Looper.getMainLooper()).post {
-                    if (player === p) open(state.queue,state.index,state.position,true,true)
+                    if (player === p) open(state.queue,state.index,currentPosition(),true,true,state.playing,state.speed)
                 }
                 return
             }
@@ -200,11 +251,16 @@ class Engine(private val service: PlaybackService) {
         }
         override fun onVideoSizeChanged(size: VideoSize) {
             if (player === p && size.width > 0 && size.height > 0)
-                ui.value = state.copy(aspect=size.width * size.pixelWidthHeightRatio / size.height)
+                ui.value = state.copy(videoWidth=size.width, videoHeight=size.height,
+                    aspect=size.width * size.pixelWidthHeightRatio / size.height)
         }
         override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String,
             initializedTimestampMs: Long, initializationDurationMs: Long) {
             if (player === p) { decoder=decoderName; info() }
+        }
+        override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String,
+            initializedTimestampMs: Long, initializationDurationMs: Long) {
+            if (player === p) { audioDecoder=decoderName; info() }
         }
         override fun onCues(cueGroup: CueGroup) {
             if (player === p) ui.value = state.copy(cues=cueGroup.cues)
@@ -233,15 +289,20 @@ class Engine(private val service: PlaybackService) {
                 else -> null
             }
             ui.value = state.copy(hdr=transfer!=null,info=listOfNotNull(v?.let { "${it.width}×${it.height}" },v?.sampleMimeType,
-                transfer,decoder.ifEmpty { null },p.backend.audioFormat?.sampleMimeType).joinToString(" · "))
+                transfer,decoder.ifEmpty { null },p.backend.audioFormat?.sampleMimeType,
+                audioDecoder.ifEmpty { null },p.backend.audioFormat?.channelCount?.takeIf { it > 0 }?.let { "$it 声道输入" })
+                .joinToString(" · "))
+            if ((service.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+                android.util.Log.d("SaltPlayback",state.info)
         }
     }
 
     fun pause(value: Boolean, transient: Boolean = false) {
         if (state.clip == null) return
-        if (!value && (state.ended || state.error != null)) { open(state.queue,state.index,0,true); return }
+        if (!value && (state.ended || state.error != null)) { open(state.queue,state.index,0,true,rate=state.speed); return }
         if (value) {
             player?.pause()
+            if (loaded) ui.value = state.copy(position=player?.currentPosition?.coerceAtLeast(0) ?: state.position)
             save()
             if (!transient) service.abandon()
         } else if (service.acquire()) player?.start() else return
@@ -256,13 +317,16 @@ class Engine(private val service: PlaybackService) {
     }
     fun speed(rate: Double, correct: Boolean = Prefs.state.value.pitch) {
         player?.setSpeed(rate.toFloat(),if (correct) 1f else rate.toFloat())
-        publish(state.copy(speed=rate))
+        publish(state.copy(speed=rate, position=currentPosition()))
     }
     fun pitch(enabled: Boolean) {
         Prefs.change { it.copy(pitch=enabled) }
         speed(state.speed,enabled)
     }
     fun step(delta: Int) = open(state.queue,state.index+delta)
+    fun mediaFormats(): List<Format> = player?.backend?.currentTracks?.groups.orEmpty()
+        .flatMap { group -> List(group.length, group::getTrackFormat) }
+
     fun tracks() {
         val groups = player?.backend?.currentTracks?.groups ?: return
         choices.clear()
@@ -278,23 +342,44 @@ class Engine(private val service: PlaybackService) {
                 val fmt = group.getTrackFormat(i)
                 val id = result.size
                 choices[id] = TrackSelectionOverride(group.mediaTrackGroup,i)
-                val name = listOfNotNull(fmt.label,fmt.language,fmt.sampleMimeType?.substringAfter('/'))
-                    .distinct().joinToString(" · ").ifBlank { "#${id+1}" }
-                result.add(Track(id,kind,name,group.isTrackSelected(i)))
+                val name = trackLabel(fmt.label, fmt.language, fmt.sampleMimeType, fmt.channelCount, kind == "sub")
+                val sidecar = kind=="sub" && external != null &&
+                    (fmt.id?.substringAfterLast(':') == externalId || fmt.label == external?.label)
+                result.add(Track(id,kind,name,group.isTrackSelected(i),sidecar))
             }
         }
-        ui.value = state.copy(tracks=result)
+        val numbered = numberTracks(result)
+        ui.value = state.copy(tracks=numbered)
+        restoreAudio?.let { prior ->
+            val matching = numbered.filter { it.kind == "audio" && it.name == prior.name }
+            val next = matching.firstOrNull { it.id == prior.id } ?: matching.singleOrNull()
+            if (next != null) {
+                restoreAudio = null
+                if (!next.selected) select("audio", next.id)
+            }
+        }
+        if (selectExternal) result.firstOrNull { it.external }?.let {
+            selectExternal = false
+            if (!it.selected) select("sub",it.id)
+        }
     }
     fun select(kind: String, id: Int) {
         val backend = player?.backend ?: return
+        if (id >= 0 && state.tracks.none { it.id == id && it.kind == kind }) return
+        if (kind=="audio") restoreAudio = null
+        if (kind=="sub") {
+            selectExternal = false
+            ui.value = state.copy(cues=emptyList())
+        }
         val type = if (kind=="audio") C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
         backend.trackSelectionParameters = backend.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(type).setTrackTypeDisabled(type,id<0)
             .apply { choices[id]?.let { setOverrideForType(it) } }.build()
     }
     fun subtitle(uri: Uri) {
-        val origin = player
-        scope.launch {
+        val origin = player ?: return
+        subtitleJob?.cancel()
+        subtitleJob = scope.launch {
             val name = withContext(Dispatchers.IO) { runCatching {
                 service.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)
                     ?.use { if (it.moveToFirst()) it.getString(0) else null }
@@ -310,15 +395,39 @@ class Engine(private val service: PlaybackService) {
                     return@launch
                 }
             }
-            external = MediaItem.SubtitleConfiguration.Builder(uri).setMimeType(mime)
+            val readable = withContext(Dispatchers.IO) {
+                runCatching { service.contentResolver.openAssetFileDescriptor(uri, "r")?.use {
+                    it.length != 0L && it.length <= 16L*1024*1024
+                } == true }.getOrDefault(false)
+            }
+            if (player !== origin) return@launch
+            if (!readable) {
+                android.widget.Toast.makeText(service, "字幕无法读取或文件超过 16 MiB",android.widget.Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            external = MediaItem.SubtitleConfiguration.Builder(uri).setMimeType(mime).setId(externalId)
                 .setLabel(name).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
-            open(state.queue,state.index,state.position,true)
+            subtitleJob = null
+            reloadForSubtitle()
         }
     }
+    fun removeSubtitle() {
+        if (external == null) return
+        external = null
+        reloadForSubtitle()
+    }
+
+    private fun reloadForSubtitle() {
+        val position = currentPosition()
+        open(state.queue,state.index,position,keepSubtitle=true,play=state.playing,rate=state.speed)
+    }
+
     private fun clipIsRemote(clip: Clip) = clip.uri.startsWith("remote://")
 
     fun stop() {
         releasePlayer()
+        external = null
+        restoreAudio = null
         NetworkSources.close()
         service.abandon()
         publish(Now())

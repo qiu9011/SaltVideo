@@ -11,8 +11,8 @@ android {
         applicationId 'io.github.qiu9011.saltvideo'
         minSdk 31
         targetSdk 37
-        versionCode 1
-        versionName '0.2.0-dev'
+        versionCode 4
+        versionName '0.2.3-dev'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
     buildFeatures { compose true }
@@ -35,8 +35,9 @@ dependencies {
     implementation 'io.github.moriafly:salt-ui-navigation:3.1.0'
     implementation 'androidx.navigation3:navigation3-ui:1.2.2'
     implementation 'io.github.carguo:gsyvideoplayer-exo2:15.0.0'
-    implementation 'androidx.media3:media3-datasource-okhttp:1.10.1'
-    implementation 'androidx.media3:media3-session:1.10.1'
+    implementation 'androidx.media3:media3-datasource-okhttp:1.11.1'
+    implementation 'androidx.media3:media3-session:1.11.1'
+    implementation 'io.put:media3-ffmpeg-decoder:1.11.1+2'
     implementation 'androidx.room:room-runtime:2.8.5'
     ksp 'androidx.room:room-compiler:2.8.5'
     implementation 'androidx.datastore:datastore-preferences:1.2.1'

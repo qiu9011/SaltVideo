@@ -1,5 +1,16 @@
 package com.salt.video
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -162,8 +173,19 @@ fun Home(
                     backStack = navigator.navBackStack,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     onBack = navigator::back,
-                    transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
-                    popTransitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                    transitionSpec = {
+                        if (navigator.navBackStack.size == 1) {
+                            (fadeIn(tween(190)) + scaleIn(tween(240), initialScale = .976f)) togetherWith
+                                (fadeOut(tween(110)) + scaleOut(tween(180), targetScale = 1.012f))
+                        } else {
+                            (fadeIn(tween(210)) + slideInHorizontally(tween(270)) { it / 7 }) togetherWith
+                                (fadeOut(tween(145)) + slideOutHorizontally(tween(230)) { -it / 18 })
+                        }
+                    },
+                    popTransitionSpec = {
+                        (fadeIn(tween(215)) + slideInHorizontally(tween(245)) { -it / 18 }) togetherWith
+                            (slideOutHorizontally(tween(235)) { it / 7 } + fadeOut(tween(170)))
+                    },
                     entryProvider = { key ->
                         val route = key as HomeRoute
                         NavEntry(route) {
@@ -229,12 +251,22 @@ private fun HomeNavLink(
         targetValue = if (active) 48.dp else 28.dp,
         label = "导航指示宽度",
     )
-    val action = modifier.heightIn(min = 56.dp).clip(RoundedCornerShape(20.dp))
-        .selectable(selected = active, role = Role.Tab, onClick = onClick)
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val squeeze by animateFloatAsState(if (pressed) .92f else 1f, spring(.70f, 580f), label="导航轻按")
+    val railColor by animateColorAsState(if (active) colors.primaryContainer else colors.surfaceContainer,
+        tween(190),label="导航切换")
+    val action = modifier.heightIn(min = 56.dp).graphicsLayer {
+        scaleX = squeeze
+        scaleY = squeeze
+    }.clip(RoundedCornerShape(20.dp)).selectable(
+        selected = active, role = Role.Tab, onClick = onClick,
+        interactionSource = source, indication = LocalIndication.current
+    )
     if (expanded) {
         Row(
             action
-                .background(if (active) colors.primaryContainer else colors.surfaceContainer)
+                .background(railColor)
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
