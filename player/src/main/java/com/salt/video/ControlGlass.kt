@@ -15,7 +15,6 @@ import android.os.SystemClock
 import android.view.PixelCopy
 import android.view.SurfaceView
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -75,15 +74,34 @@ internal fun softenFrame(pixels: IntArray, scratch: IntArray, w: Int, h: Int) {
     }
 }
 
+// Limit the influence of high-contrast captions in the bottom video band.
+// Extend the nearby scene colour downwards, then filter over time in RGB.
+internal fun smoothGlass(frame: IntArray, history: IntArray, width: Int, height: Int, fresh: Boolean) {
+    val anchor = (height * .72f).toInt().coerceIn(0, height - 1)
+    for (y in 0 until height) {
+        val mix = ((y - anchor) * 7f / height).coerceIn(0f, .95f)
+        for (x in 0 until width) {
+            val i = y * width + x
+            fun channel(shift: Int): Int {
+                val value = (frame[i] ushr shift) and 255
+                val scene = (frame[anchor * width + x] ushr shift) and 255
+                val target = value + (scene - value) * mix
+                val old = (history[i] ushr shift) and 255
+                return (if (fresh) target else old + (target - old) * .32f).roundToInt()
+            }
+            history[i] = (255 shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+        }
+    }
+}
+
 @Composable
 internal fun BoxScope.ControlGlass(
     engine: Engine, view: SurfaceView?, visible: Boolean, clip: String?, aspect: Float,
-    panelWidth: Dp, playing: Boolean, hdr: Boolean, bottomPanel: Boolean
+    panelWidth: Dp, playing: Boolean, hdr: Boolean, bottomPanel: Boolean, panelProgress: () -> Float
 ) {
     var sample by remember(clip,view,aspect,hdr) { mutableStateOf<Bitmap?>(null) }
-    val opacity by animateFloatAsState(if (sample != null && visible) .93f else 0f, label="控制栏模糊")
+    val opacity by animateFloatAsState(if (sample != null && visible) 1f else 0f, tween(125), label="控制栏模糊")
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val width by animateDpAsState(panelWidth, tween(if (panelWidth > 0.dp) 250 else 200), label = "侧栏模糊")
     LaunchedEffect(clip,view,visible,aspect,playing,hdr,lifecycle) {
         if (!lifecycle.isAtLeast(Lifecycle.State.STARTED)) {
             sample = null
@@ -97,56 +115,53 @@ internal fun BoxScope.ControlGlass(
             return@LaunchedEffect
         }
         val edge = if (hdr) 64f else 96f
-        val w = min(edge,edge * aspect).roundToInt().coerceAtLeast(1)
-        val h = min(edge,edge / aspect).roundToInt().coerceAtLeast(1)
-        val capture = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+        val w = min(edge, edge * aspect).roundToInt().coerceAtLeast(1)
+        val h = min(edge, edge / aspect).roundToInt().coerceAtLeast(1)
+        val capture = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        if (playing) delay(if (hdr) 180L else 65L)
         val rgba = IntArray(w*h)
         val temp = IntArray(w*h)
-        // Let the decoder settle after preparation and orientation changes.
-        if (playing) delay(if (hdr) 300L else 90L)
-        val initialDrops = engine.droppedFrames()
-        var first = true
+        val history = IntArray(w*h)
+        var count = 0
         var failures = 0
-        var nextCheck = SystemClock.uptimeMillis() + 3000
+        var nextCheck = 0L
+        var drops = engine.droppedFrames()
+        var slow = false
         while (isActive) {
-            if (SystemClock.uptimeMillis() >= nextCheck) {
+            val begin = SystemClock.uptimeMillis()
+            if (begin >= nextCheck) {
                 if (!allowCopy()) {
                     sample = null
-                    break
+                    return@LaunchedEffect
                 }
-                nextCheck = SystemClock.uptimeMillis() + 3000
+                val current = engine.droppedFrames()
+                slow = current - drops >= 3
+                drops = current
+                nextCheck = begin + 2500
             }
-            if (!view.isShown || !view.holder.surface.isValid) {
-                if (++failures > 6) break
-                delay(100)
-                continue
-            }
-            val begin = SystemClock.uptimeMillis()
-            if (!sampleFrame(view,capture)) {
-                if (++failures > 3) {
+            if (!view.isShown || !view.holder.surface.isValid || !sampleFrame(view,capture)) {
+                if (++failures >= 4) {
                     sample = null
                     break
                 }
-                delay(150)
+                delay(110)
                 continue
             }
             failures = 0
             sample = withContext(Dispatchers.Default) {
                 capture.getPixels(rgba,0,w,0,0,w,h)
                 softenFrame(rgba,temp,w,h)
-                // Immutable, so RenderThread can finish drawing the previous frame asynchronously.
-                Bitmap.createBitmap(rgba,w,h,Bitmap.Config.ARGB_8888)
+                smoothGlass(rgba,history,w,h,count == 0)
+                Bitmap.createBitmap(history,w,h,Bitmap.Config.ARGB_8888)
             }
-            if (first && (view.context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
-                android.util.Log.d("SaltGlass", "sample=${w}x${h} hdr=$hdr playing=$playing")
-                first = false
-            }
+            count++
+            if ((count == 1 || count % 24 == 0) &&
+                (view.context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+                android.util.Log.d("SaltGlass", "sample=${w}x${h} hdr=$hdr playing=$playing count=$count")
             if (!playing) break
-            // One request at a time. Reduce cadence on slow GPU readback.
             val spent = SystemClock.uptimeMillis() - begin
-            // Freeze only the backdrop if playback is falling behind.
-            if (spent >= 150L || engine.droppedFrames() - initialDrops >= 3) break
-            delay(max(if (hdr) 240L else 115L,spent*4L))
+            val interval = if (slow) 600L else if (hdr) 210L else 95L
+            delay(max(interval, spent * 4L))
         }
     }
     val frame = sample ?: return
@@ -161,7 +176,8 @@ internal fun BoxScope.ControlGlass(
         }
         val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha=(opacity*255).roundToInt() }
         val canvas = drawContext.canvas.nativeCanvas
-        val panel = width.toPx()
+        val progress = panelProgress().coerceIn(0f, 1f)
+        val panel = panelWidth.toPx() * progress
         if (panel > 0f) {
             paint.shader = shader
             canvas.drawRect(size.width-panel,0f,size.width,size.height,paint)
@@ -171,13 +187,18 @@ internal fun BoxScope.ControlGlass(
                 paint.shader = ComposeShader(shader,mask,PorterDuff.Mode.DST_IN)
                 canvas.drawRect(0f,start,size.width,end,paint)
             }
-            if (bottomPanel) {
+            if (bottomPanel && progress > 0f) {
+                paint.alpha = (paint.alpha * progress).roundToInt()
                 strip(size.height*.30f,size.height*.59f,0,-1)
                 paint.shader = shader
                 canvas.drawRect(0f,size.height*.59f,size.width,size.height,paint)
             } else {
                 strip(0f,min(size.height*.38f,100.dp.toPx()),-1,0)
-                strip(max(size.height*.55f,size.height-142.dp.toPx()),size.height,0,-1)
+                val start = max(size.height*.55f,size.height-150.dp.toPx())
+                val solid = max(start + 1f, size.height - 91.dp.toPx())
+                strip(start,solid,0,-1)
+                paint.shader = shader
+                canvas.drawRect(0f,solid,size.width,size.height,paint)
             }
         }
     }

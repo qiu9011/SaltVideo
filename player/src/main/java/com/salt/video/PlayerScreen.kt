@@ -55,7 +55,8 @@ private fun Tool(icon: ImageVector, label: String, size: Dp = 23.dp, action: () 
 
 @Composable
 fun PlayerScreen(engine: Engine, now: Now, pip: Boolean, close: () -> Unit, small: () -> Unit) {
-    val window = checkNotNull(LocalActivity.current).window
+    val activity = checkNotNull(LocalActivity.current)
+    val window = activity.window
     val orientation = rememberPlayerOrientation(now)
     var show by remember(now.clip?.uri, now.index) { mutableStateOf(true) }
     var panel by remember { mutableStateOf(PlayerPanel.Speed) }
@@ -78,7 +79,7 @@ fun PlayerScreen(engine: Engine, now: Now, pip: Boolean, close: () -> Unit, smal
     }
     val dismiss = { panelOpen = false }
     val subtitle = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) engine.subtitle(uri)
+        acceptedDocument(uri)?.let(engine::subtitle)
     }
     DisposableEffect(window) {
         val bars = WindowCompat.getInsetsController(window,window.decorView)
@@ -108,7 +109,9 @@ fun PlayerScreen(engine: Engine, now: Now, pip: Boolean, close: () -> Unit, smal
             show = false
         }
     }
-    BackHandler(panelOpen && panel != PlayerPanel.Info, dismiss)
+    BackHandler(panelOpen, dismiss)
+    val panelProgress by animateFloatAsState(if (panelOpen) 1f else 0f,
+        tween(if (panelOpen) 230 else 165), label = "面板与磨砂背景")
     var videoView by remember { mutableStateOf<SurfaceView?>(null) }
     val shade = Color.Black.copy(.72f)
     MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xffffda66))) {
@@ -135,8 +138,8 @@ fun PlayerScreen(engine: Engine, now: Now, pip: Boolean, close: () -> Unit, smal
             }
             if (!pip && now.rendered) ControlGlass(engine, videoView,
                 (controls || panelOpen) && !now.loading && now.error == null,
-                now.clip?.uri, now.aspect, if (panelOpen) width else 0.dp, now.playing,
-                now.hdr, bottomPanel = panelOpen && panel == PlayerPanel.Info && maxHeight >= maxWidth)
+                now.clip?.uri, now.aspect, width, now.playing,
+                now.hdr, bottomPanel = panel == PlayerPanel.Info && maxHeight >= maxWidth) { panelProgress }
             AndroidView(factory = { androidx.media3.ui.SubtitleView(it) },
                 modifier = Modifier.align(Alignment.Center).aspectRatio(now.aspect), update = {
                     it.setFractionalTextSize(subtitleSize)
@@ -212,19 +215,20 @@ fun PlayerScreen(engine: Engine, now: Now, pip: Boolean, close: () -> Unit, smal
                     }
                 }
             }
-            if (panel == PlayerPanel.Info) {
-                if (panelOpen) VideoInfoPanel(engine, now, dismiss)
-            } else {
-                AnimatedVisibility(panelOpen, enter = fadeIn(tween(160)), exit = fadeOut(tween(150))) {
-                    Box(Modifier.fillMaxSize().background(Color.Black.copy(.09f))
+            if (panelOpen || panelProgress > 0f) {
+                if (panel == PlayerPanel.Info) {
+                    VideoInfoPanel(engine, now, { panelProgress }, dismiss)
+                } else {
+                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = panelProgress }
+                        .background(Color.Black.copy(.09f))
                         .clickable(remember { MutableInteractionSource() }, indication = null,
                             onClickLabel = "收起面板", onClick = dismiss))
-                }
-                AnimatedVisibility(panelOpen, modifier = Modifier.align(Alignment.CenterEnd),
-                    enter = slideInHorizontally(tween(250)) { it } + fadeIn(tween(180)),
-                    exit = slideOutHorizontally(tween(200)) { it } + fadeOut(tween(160))) {
                     LemonPanel(panel, now, engine, previousSubtitle, subtitleSize, { subtitleSize = it },
-                        { subtitle.launch(arrayOf("*/*")) }, dismiss, Modifier.width(width))
+                        { launchDocument(activity) { subtitle.launch(arrayOf("*/*")) } }, dismiss,
+                        Modifier.align(Alignment.CenterEnd).width(width).graphicsLayer {
+                            translationX = size.width * (1f - panelProgress)
+                            alpha = panelProgress
+                        })
                 }
             }
         }

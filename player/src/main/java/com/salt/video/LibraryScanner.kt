@@ -34,7 +34,7 @@ internal fun Context.videoAccess(): VideoAccess {
 
 private val mediaColumns = arrayOf(
     BaseColumns._ID, MediaColumns.DISPLAY_NAME, MediaColumns.RELATIVE_PATH,
-    MediaColumns.DURATION, MediaColumns.DATE_MODIFIED,
+    MediaColumns.DURATION, MediaColumns.DATE_MODIFIED, MediaColumns.SIZE,
 )
 
 internal fun mediaCollection(volume: String): Uri = MediaStore.Video.Media.getContentUri(volume)
@@ -48,6 +48,7 @@ internal fun ContentResolver.readMedia(volume: String): List<IndexedVideo> {
         val folder = it.getColumnIndexOrThrow(MediaColumns.RELATIVE_PATH)
         val duration = it.getColumnIndexOrThrow(MediaColumns.DURATION)
         val modified = it.getColumnIndexOrThrow(MediaColumns.DATE_MODIFIED)
+        val sizeColumn = it.getColumnIndex(MediaColumns.SIZE)
         buildList {
             while (it.moveToNext()) {
                 val mediaId = it.getLong(id)
@@ -59,7 +60,7 @@ internal fun ContentResolver.readMedia(volume: String): List<IndexedVideo> {
                         folder = it.getString(folder).orEmpty().trim('/'),
                         duration = it.getLong(duration).coerceAtLeast(0),
                         modified = it.getLong(modified).coerceAtLeast(0) * 1000,
-                    ),
+                    ).apply { if (sizeColumn >= 0) bytes = it.getLong(sizeColumn).coerceAtLeast(0) },
                 )
             }
         }
@@ -70,7 +71,7 @@ private data class DocumentFolder(val id: String, val path: String)
 
 private val documentColumns = arrayOf(
     Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
-    Document.COLUMN_LAST_MODIFIED,
+    Document.COLUMN_LAST_MODIFIED, Document.COLUMN_SIZE,
 )
 
 internal fun ContentResolver.readTree(tree: Uri, watched: MutableSet<Uri>): List<IndexedVideo> {
@@ -101,6 +102,7 @@ internal fun ContentResolver.readTree(tree: Uri, watched: MutableSet<Uri>): List
             val title = it.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
             val mime = it.getColumnIndex(Document.COLUMN_MIME_TYPE)
             val modified = it.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
+            val sizeColumn = it.getColumnIndex(Document.COLUMN_SIZE)
             while (it.moveToNext()) {
                 val documentId = it.getString(id)?.takeIf(String::isNotBlank) ?: continue
                 val type = if (mime >= 0) it.getString(mime) else null
@@ -113,7 +115,7 @@ internal fun ContentResolver.readTree(tree: Uri, watched: MutableSet<Uri>): List
                     result[uri] = IndexedVideo(
                         source, uri, name, path, 0,
                         if (modified >= 0) it.getLong(modified).coerceAtLeast(0) else 0,
-                    )
+                    ).apply { if (sizeColumn >= 0) bytes = it.getLong(sizeColumn).coerceAtLeast(0) }
                 }
             }
         }
@@ -141,37 +143,43 @@ internal class NaturalVideoOrder : Comparator<Clip> {
     private val collator = Collator.getInstance(Locale.SIMPLIFIED_CHINESE).apply {
         strength = Collator.PRIMARY
     }
-    private val runs = Regex("\\p{Nd}+|[^\\p{Nd}]+")
+    // Allocate collation keys only for unequal text. Numeric runs stay in the
+    // original string, including episode numbers too large for a Long.
+    private val keys = HashMap<String, java.text.CollationKey>()
+    private fun key(text: String) = keys.getOrPut(text) { collator.getCollationKey(text) }
 
     override fun compare(a: Clip, b: Clip): Int = compareNames(a.title, b.title)
         .takeIf { it != 0 } ?: compareNames(a.folder, b.folder)
         .takeIf { it != 0 } ?: a.uri.compareTo(b.uri)
 
-    private fun compareNames(left: String, right: String): Int {
-        val a = runs.findAll(left).iterator()
-        val b = runs.findAll(right).iterator()
-        while (a.hasNext() && b.hasNext()) {
-            val x = a.next().value
-            val y = b.next().value
-            val result = if (x[0].isDigit() && y[0].isDigit()) {
-                compareDigits(x, y)
-            } else {
-                collator.compare(x, y)
+    fun compareNames(left: String, right: String): Int {
+        if (left == right) return 0
+        var i = 0
+        var j = 0
+        while (i < left.length && j < right.length) {
+            val digit = left[i].isDigit()
+            if (digit != right[j].isDigit()) return if (digit) -1 else 1
+            val a = i
+            val b = j
+            do { i++ } while (i < left.length && left[i].isDigit() == digit)
+            do { j++ } while (j < right.length && right[j].isDigit() == digit)
+            if (!digit) {
+                if (i-a == j-b && left.regionMatches(a, right, b, i-a)) continue
+                val cmp = key(left.substring(a, i)).compareTo(key(right.substring(b, j)))
+                if (cmp != 0) return cmp
+                continue
             }
-            if (result != 0) return result
+            var x = a
+            var y = b
+            while (x < i && left[x].digitToInt() == 0) x++
+            while (y < j && right[y].digitToInt() == 0) y++
+            if (i-x != j-y) return (i-x).compareTo(j-y)
+            while (x < i) {
+                val cmp = left[x++].digitToInt() - right[y++].digitToInt()
+                if (cmp != 0) return cmp
+            }
+            if (i-a != j-b) return (i-a).compareTo(j-b)
         }
-        return a.hasNext().compareTo(b.hasNext())
-    }
-
-    private fun compareDigits(left: String, right: String): Int {
-        val a = left.map(Char::digitToInt).dropWhile { it == 0 }
-        val b = right.map(Char::digitToInt).dropWhile { it == 0 }
-        val length = a.size.compareTo(b.size)
-        if (length != 0) return length
-        for (index in a.indices) {
-            val digit = a[index].compareTo(b[index])
-            if (digit != 0) return digit
-        }
-        return left.length.compareTo(right.length)
+        return (left.length - i).compareTo(right.length - j)
     }
 }

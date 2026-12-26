@@ -1,10 +1,15 @@
 package com.salt.video
 
-import android.net.Uri
+import androidx.core.net.toUri
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -96,12 +101,6 @@ internal data class HomeMediaState(
     val favoriteUris: Set<String>,
 )
 
-private enum class HomeSort(val label: String) {
-    Modified("最近修改"),
-    Title("名称"),
-    Duration("时长"),
-}
-
 @Composable
 internal fun HomeLibrary(
     videos: List<Clip>,
@@ -118,12 +117,9 @@ internal fun HomeLibrary(
     val status by Library.status.collectAsState()
     val options by Prefs.state.collectAsState()
     var showFolders by rememberSaveable { mutableStateOf(false) }
-    var sort by rememberSaveable { mutableStateOf(HomeSort.Modified) }
+    val sort = videoOrders.find { it.name == options.sort } ?: HomeSort.Modified
+    val folderSort = folderOrders.find { it.name == options.folderSort } ?: HomeSort.Title
     var openMenu by remember { mutableStateOf(false) }
-    val folders = remember(videos) {
-        videos.groupingBy { it.folder }.eachCount().toList().sortedBy { (name, _) -> name.lowercase() }
-    }
-    val orderedVideos = remember(videos, sort) { videos.sortedForHome(sort) }
     val lastIndex = if (options.resume) {
         history.indexOfFirst {
             val position = media.positions[it.uri] ?: 0
@@ -175,7 +171,9 @@ internal fun HomeLibrary(
                 { showFolders = it == 1 },
                 Modifier.weight(1f),
             )
-            if (!showFolders) HomeSortMenu(sort) { sort = it }
+            if (showFolders) HomeSortMenu(folderSort, folderOrders) { selected ->
+                Prefs.change { it.copy(folderSort = selected.name) }
+            } else HomeSortMenu(sort) { selected -> Prefs.change { it.copy(sort = selected.name) } }
         }
         if (videos.isEmpty() && (lastIndex < 0 || showFolders)) {
             HomeEmpty(
@@ -196,6 +194,9 @@ internal fun HomeLibrary(
                 TextButton(onClick = openFile) { Text("打开文件") }
             }
         } else if (showFolders) {
+            val folders by produceState(emptyList<Pair<String,Int>>(), videos, folderSort) {
+                value = withContext(Dispatchers.Default) { videos.foldersBy(folderSort) }
+            }
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(160.dp),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 18.dp),
@@ -207,6 +208,7 @@ internal fun HomeLibrary(
                 }
             }
         } else {
+            val orderedVideos = orderedClips(videos, sort)
             HomeClipGrid(orderedVideos, media, play, hero = if (lastIndex >= 0) {
                 {
                     val clip = history[lastIndex]
@@ -221,6 +223,19 @@ internal fun HomeLibrary(
 }
 
 @Composable
+private fun orderedClips(videos: List<Clip>, sort: HomeSort, folder: String? = null): List<Clip> =
+    key(folder) {
+        val clips by produceState(emptyList<Clip>(), videos, sort) {
+            value = withContext(Dispatchers.Default) {
+                val source = if (folder == null) videos else videos.filter { it.folder == folder }
+                // LibraryIndex already publishes natural order.
+                if (sort == HomeSort.Title) source else source.sortedForHome(sort)
+            }
+        }
+        clips
+    }
+
+@Composable
 internal fun HomeFolder(
     folder: String,
     videos: List<Clip>,
@@ -228,12 +243,11 @@ internal fun HomeFolder(
     play: (List<Clip>, Int) -> Unit,
     back: () -> Unit,
 ) {
-    var sort by rememberSaveable { mutableStateOf(HomeSort.Modified) }
-    val clips = remember(videos, folder, sort) {
-        videos.filter { it.folder == folder }.sortedForHome(sort)
-    }
+    val options by Prefs.state.collectAsState()
+    val sort = videoOrders.find { it.name == options.sort } ?: HomeSort.Modified
+    val clips = orderedClips(videos, sort, folder)
     Column(Modifier.fillMaxSize()) {
-        HomeHeader(homeFolderTitle(folder), back = back) { HomeSortMenu(sort) { sort = it } }
+        HomeHeader(homeFolderTitle(folder), back = back) { HomeSortMenu(sort) { selected -> Prefs.change { it.copy(sort = selected.name) } } }
         if (clips.isEmpty()) {
             HomeEmpty(Icons.Rounded.Folder, "此文件夹暂无视频", "媒体库刷新后，文件夹的内容会同步更新。")
         } else {
@@ -318,7 +332,7 @@ internal fun HomeSearch(
 }
 
 @Composable
-private fun HomeSegments(
+internal fun HomeSegments(
     labels: List<String>,
     selected: Int,
     onSelect: (Int) -> Unit,
@@ -356,14 +370,14 @@ private fun HomeSegments(
 }
 
 @Composable
-private fun HomeSortMenu(sort: HomeSort, onSort: (HomeSort) -> Unit) {
+private fun HomeSortMenu(sort: HomeSort, choices: List<HomeSort> = videoOrders, onSort: (HomeSort) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) {
             Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "排序，当前按${sort.label}")
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            HomeSort.entries.forEach { candidate ->
+            choices.forEach { candidate ->
                 DropdownMenuItem(
                     text = { Text(if (candidate == sort) "${candidate.label} · 当前" else candidate.label) },
                     onClick = {
@@ -420,17 +434,38 @@ private fun HomeClipCard(
     onPlay: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(18.dp)
+    val studio = Prefs.state.collectAsState().value.studio
+    val actions = LocalClipActions.current
+    val shape = RoundedCornerShape(if (studio) 24.dp else 18.dp)
     val source = remember { MutableInteractionSource() }
     Column(
         modifier.cardPress(source).fillMaxWidth().clip(shape)
             .background(colors.surfaceContainer)
             .border(1.dp, colors.outlineVariant.copy(alpha = 0.4f), shape)
-            .clickable(interactionSource = source, indication = LocalIndication.current, role = Role.Button, onClickLabel = "播放", onClick = onPlay),
+            .combinedClickable(interactionSource = source, indication = LocalIndication.current,
+                role = Role.Button, onClickLabel = "播放", onLongClickLabel = "视频操作",
+                onLongClick = { actions(clip) }, onClick = onPlay),
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(if (studio) .82f else 16f / 9f)) {
             HomeThumbnail(clip, Modifier.fillMaxSize())
-            if (clip.duration > 0) {
+            if (studio) {
+                Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
+                    Color.Black.copy(.32f), Color.Transparent, Color(0x2611346E), Color(0xF2082655)))))
+                IconButton(onClick = { Library.favorite(clip) }, modifier = Modifier.align(Alignment.TopEnd)) {
+                    Icon(if (favorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        if (favorite) "取消收藏" else "收藏", tint = if (favorite) Color(0xFFFFE969) else Color.White)
+                }
+                Column(Modifier.align(Alignment.BottomStart).padding(14.dp, 12.dp, 12.dp, 15.dp)) {
+                    Text(clip.title.substringBeforeLast('.').ifBlank { clip.title }, color = Color.White,
+                        style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(listOfNotNull(clip.title.substringAfterLast('.', "").uppercase().takeIf { it.length in 1..6 },
+                        clip.duration.takeIf { it > 0 }?.let(::homeTime),
+                        clip.bytes.takeIf { it > 0 }?.let(::infoSize)).joinToString("  ·  "),
+                        color = Color(0xFFFFF194), style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (!studio && clip.duration > 0) {
                 Text(
                     homeTime(clip.duration),
                     modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp)
@@ -447,12 +482,12 @@ private fun HomeClipCard(
                 ) {
                     Spacer(
                         Modifier.fillMaxWidth((position.toDouble() / clip.duration).toFloat().coerceIn(0f, 1f))
-                            .height(3.dp).background(colors.primary),
+                            .height(3.dp).background(if (studio) Color(0xFFFFE969) else colors.primary),
                     )
                 }
             }
         }
-        Row(
+        if (!studio) Row(
             Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 10.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -486,11 +521,11 @@ private fun HomeClipCard(
 }
 
 @Composable
-private fun HomeThumbnail(clip: Clip, modifier: Modifier = Modifier) {
+internal fun HomeThumbnail(clip: Clip, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val request = remember(context, clip.uri) {
-        val uri = Uri.parse(clip.uri)
+        val uri = clip.uri.toUri()
         when (uri.scheme) {
             "content", "file" -> ImageRequest.Builder(context).data(uri)
                 .videoFramePercent(0.15).crossfade(true).build()
@@ -511,6 +546,7 @@ private fun HomeThumbnail(clip: Clip, modifier: Modifier = Modifier) {
 @Composable
 private fun HomeResumeCard(clip: Clip, position: Long, onPlay: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val actions = LocalClipActions.current
     val source = remember { MutableInteractionSource() }
     Row(
         Modifier.cardPress(source).fillMaxWidth().clip(RoundedCornerShape(24.dp))
@@ -586,12 +622,6 @@ private fun HomeEmpty(
             actions()
         }
     }
-}
-
-private fun List<Clip>.sortedForHome(sort: HomeSort): List<Clip> = when (sort) {
-    HomeSort.Modified -> sortedByDescending { it.modified }
-    HomeSort.Title -> sortedWith(NaturalVideoOrder())
-    HomeSort.Duration -> sortedByDescending { it.duration }
 }
 
 private fun homeFolderTitle(path: String): String = path.trimEnd('/', '\\')

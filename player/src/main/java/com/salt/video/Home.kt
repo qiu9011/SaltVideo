@@ -111,6 +111,7 @@ fun Home(
     addTree: () -> Unit,
     requestAccess: () -> Unit,
 ) {
+    val options by Prefs.state.collectAsState()
     val navigator = rememberSaltNavigator(
         configuration = homeNavigationConfiguration,
         initRoute = topSections.first().first,
@@ -130,7 +131,6 @@ fun Home(
 
     BoxWithConstraints(
         Modifier.fillMaxSize()
-            .background(colors.background)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
     ) {
         val wide = maxWidth >= 720.dp
@@ -210,8 +210,9 @@ fun Home(
                     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
                     if (!keyboardVisible) {
                         Surface(
-                            color = colors.surfaceContainer,
-                            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                            modifier = if (options.studio) Modifier.padding(horizontal = 16.dp, vertical = 6.dp) else Modifier,
+                            color = colors.surfaceContainer.copy(alpha = if (options.studio) .96f else 1f),
+                            shape = if (options.studio) RoundedCornerShape(32.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                         ) {
                             Row(
                                 Modifier.fillMaxWidth()
@@ -308,8 +309,9 @@ internal fun HomeHeader(
     back: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {},
 ) {
+    val studio = Prefs.state.collectAsState().value.studio
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 4.dp),
+        Modifier.fillMaxWidth().heightIn(min = if (studio) 76.dp else 60.dp).padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -324,7 +326,7 @@ internal fun HomeHeader(
         Text(
             title,
             modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.titleLarge,
+            style = if (studio) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

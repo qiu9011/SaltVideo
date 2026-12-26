@@ -22,7 +22,9 @@ internal data class IndexedVideo(
     val duration: Long,
     val modified: Long,
 ) {
-    fun clip() = Clip(uri, title, folder, duration, modified)
+    // File size is read from the provider on each scan. No persistent schema change.
+    @androidx.room.Ignore var bytes: Long = 0
+    fun clip() = Clip(uri, title, folder, duration, modified, bytes)
 }
 
 @Entity(tableName = "video_folders")
@@ -70,6 +72,26 @@ internal abstract class LibraryDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     abstract suspend fun addFolder(folder: VideoFolder)
+
+    @Query("DELETE FROM video_activity WHERE uri = :uri")
+    abstract suspend fun forget(uri: String)
+
+    @Transaction
+    open suspend fun relocate(oldUri: String, new: Clip) {
+        val old = activity(oldUri) ?: return
+        val other = if (oldUri != new.uri) activity(new.uri) else null
+        val latest = if (other != null && other.playedAt > old.playedAt) other else old
+        putActivity(latest.copy(uri = new.uri, title = new.title, folder = new.folder,
+            favoriteAt = maxOf(old.favoriteAt, other?.favoriteAt ?: 0)))
+        if (oldUri != new.uri) forget(oldUri)
+    }
+
+    @Transaction
+    open suspend fun clearProgress(uri: String) {
+        val old = activity(uri) ?: return
+        putActivity(old.copy(playedAt = 0, position = 0))
+        pruneActivity(uri)
+    }
 
     @Query("SELECT * FROM video_activity")
     abstract fun observeActivity(): Flow<List<VideoActivity>>

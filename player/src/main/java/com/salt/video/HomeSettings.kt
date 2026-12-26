@@ -34,6 +34,7 @@ internal fun HomeSettings(openFile: () -> Unit, addTree: () -> Unit, requestAcce
             Modifier.widthIn(max = 720.dp).fillMaxWidth(),
             contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
         ) {
+            item { AppearanceSettings(options) }
             item {
                 ItemOuterTitle(text = "播放")
                 RoundedColumn {
@@ -98,6 +99,7 @@ internal fun HomeSettings(openFile: () -> Unit, addTree: () -> Unit, requestAcce
                 item {
                     ItemOuterTitle(text = "关于")
                     RoundedColumn { ItemValue(text = "椒盐视频", sub = version) }
+                    UpdateSettings(version)
                 }
             }
         }

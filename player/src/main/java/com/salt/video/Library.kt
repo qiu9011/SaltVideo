@@ -27,13 +27,17 @@ data class Clip(
     val folder: String = "",
     val duration: Long = 0,
     val modified: Long = 0,
+    val bytes: Long = 0,
 )
+
+internal fun indexClips(clips: List<Clip>) = clips.associateBy(Clip::uri)
 
 object Library {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scanRequests = Channel<Unit>(Channel.CONFLATED)
     private val writes = Channel<suspend (LibraryDao) -> Unit>(Channel.UNLIMITED)
     private val mutableVideos = MutableStateFlow<List<Clip>>(emptyList())
+    @Volatile private var catalog = emptyMap<String, Clip>()
     private val mutableHistory = MutableStateFlow<List<Clip>>(emptyList())
     private val mutableFavorites = MutableStateFlow<List<Clip>>(emptyList())
     private val mutableStatus = MutableStateFlow("")
@@ -69,19 +73,22 @@ object Library {
             }
         }
         scope.launch {
-            scanner.observeStorage()
+            var watching = false
             for (request in scanRequests) {
+                if (!watching) { scanner.observeStorage(); watching = true }
                 delay(200)
                 // Coalesce the notifications already received during the delay.
                 scanRequests.tryReceive()
                 mutableScanning.value = true
                 try {
                     val result = scanner.refresh()
+                    catalog = indexClips(result.clips)
                     mutableVideos.value = result.clips
                     mutableStatus.value = result.status
                 } catch (failure: CancellationException) {
                     throw failure
                 } catch (_: Exception) {
+                    catalog = emptyMap()
                     mutableVideos.value = emptyList()
                     mutableStatus.value = "无法读取视频，请重试"
                 } finally {
@@ -106,7 +113,6 @@ object Library {
                 mutableStatus.value = "无法读取播放记录"
             }
         }
-        scan()
     }
 
     fun scan() {
@@ -121,7 +127,13 @@ object Library {
         }
         writes.trySend { dao ->
             try {
-                app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                val write = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                try {
+                    app.contentResolver.takePersistableUriPermission(uri, read or write)
+                } catch (_: SecurityException) {
+                    app.contentResolver.takePersistableUriPermission(uri, read)
+                }
                 dao.addFolder(VideoFolder(uri.toString()))
                 scan()
             } catch (_: SecurityException) {
@@ -129,6 +141,23 @@ object Library {
             } catch (_: IllegalArgumentException) {
                 mutableStatus.value = "无法打开所选文件夹"
             }
+        }
+    }
+
+    internal fun relocated(old: Clip, new: Clip) {
+        writes.trySend { dao ->
+            try { dao.relocate(old.uri, new) } finally { scan() }
+        }
+    }
+
+    internal fun forgetHistory(uri: String) {
+        writes.trySend { it.clearProgress(uri) }
+    }
+
+    internal fun onFileDeleted(uri: String) {
+        writes.trySend { dao ->
+            dao.forget(uri)
+            scan()
         }
     }
 
@@ -163,7 +192,7 @@ object Library {
     }
 
     private fun catalogMetadata(clip: Clip): Clip {
-        val indexed = mutableVideos.value.firstOrNull { it.uri == clip.uri } ?: return clip
+        val indexed = catalog[clip.uri] ?: return clip
         return indexed.copy(duration = clip.duration.takeIf { it > 0 } ?: indexed.duration)
     }
 

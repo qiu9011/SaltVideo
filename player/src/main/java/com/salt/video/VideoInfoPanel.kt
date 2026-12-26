@@ -1,10 +1,7 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.salt.video
 
-import android.net.Uri
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
+import androidx.core.net.toUri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,21 +31,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 @Composable
-fun BoxScope.VideoInfoPanel(engine: Engine, now: Now, onDismiss: () -> Unit) {
+fun BoxScope.VideoInfoPanel(engine: Engine, now: Now, progress: () -> Float, onDismiss: () -> Unit) {
     val clip = now.clip ?: return
     val context = LocalContext.current.applicationContext
-    val dismiss by rememberUpdatedState(onDismiss)
-    var closing by remember { mutableStateOf(false) }
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(closing) {
-        progress.animateTo(if (closing) 0f else 1f, tween(if (closing) 155 else 230))
-        if (closing) dismiss()
-    }
-    BackHandler { closing = true }
-
     key(clip.uri) {
         val file by produceState<VideoInfoFile?>(null) {
-            value = withContext(Dispatchers.IO) { readVideoInfo(context, Uri.parse(clip.uri)) }
+            value = withContext(Dispatchers.IO) { readVideoInfo(context, clip.uri.toUri()) }
         }
         // Media3 only allows reading currentTracks on its application thread.
         val formats = remember(engine, now.tracks, now.info, now.loading) { engine.mediaFormats() }
@@ -61,7 +49,7 @@ fun BoxScope.VideoInfoPanel(engine: Engine, now: Now, onDismiss: () -> Unit) {
                     .getOrElse { videoInfoSections(clip, now.duration, now.info, formats, VideoInfoFile()) }
             }
         }
-        BoxWithConstraints(Modifier.fillMaxSize().graphicsLayer { alpha = progress.value }) {
+        BoxWithConstraints(Modifier.fillMaxSize().graphicsLayer { alpha = progress() }) {
             val wide = maxWidth > maxHeight
             val shade = listOf(
                 0f to Color.Transparent, .38f to Color.Black.copy(.77f), 1f to Color.Black.copy(.95f)
@@ -71,14 +59,14 @@ fun BoxScope.VideoInfoPanel(engine: Engine, now: Now, onDismiss: () -> Unit) {
                 Modifier.fillMaxSize().background(brush).clickable(
                     interactionSource = remember { MutableInteractionSource() }, indication = null,
                     onClickLabel = "关闭视频信息"
-                ) { closing = true }
+                ) { onDismiss() }
             )
             val placement = if (wide) Modifier.align(Alignment.CenterEnd)
                 .width(minOf(maxWidth * .58f, 480.dp)).fillMaxHeight()
             else Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.60f)
             Column(
                 placement.graphicsLayer {
-                    val distance = (1f - progress.value) * 36.dp.toPx()
+                    val distance = (1f - progress()) * 36.dp.toPx()
                     if (wide) translationX = distance else translationY = distance
                 }.pointerInput(Unit) {
                     // Keep taps in the sheet from falling through to the dismiss target.
@@ -86,7 +74,7 @@ fun BoxScope.VideoInfoPanel(engine: Engine, now: Now, onDismiss: () -> Unit) {
                 }.windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 16.dp)
             ) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { closing = true }) {
+                    IconButton(onClick = { onDismiss() }) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Color.White)
                     }
                     Text("视频信息", Modifier.weight(1f).semantics { heading() }, color = Color.White,

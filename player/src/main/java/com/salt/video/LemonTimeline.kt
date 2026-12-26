@@ -60,6 +60,12 @@ internal fun LemonSlice(modifier: Modifier = Modifier) {
     }) {}
 }
 
+internal fun timelinePosition(fraction: Float, duration: Long): Long {
+    if (!fraction.isFinite() || duration <= 0L) return 0
+    if (fraction >= 1f) return duration
+    return (duration * fraction.coerceAtLeast(0f).toDouble()).toLong().coerceAtMost(duration)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LemonTimeline(
@@ -84,7 +90,7 @@ internal fun LemonTimeline(
         state = state,
         onValueChange = {
             state.value = it
-            onPreview((it * length).toLong())
+            onPreview(timelinePosition(it, duration))
         },
         onValueChangeFinished = onCommit,
         enabled = duration > 0,

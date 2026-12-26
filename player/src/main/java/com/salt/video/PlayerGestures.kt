@@ -56,6 +56,9 @@ internal fun videoOrientation(width: Int, height: Int, aspect: Float): Int? = wh
     else -> null
 }
 
+internal fun orientationTarget(pinned: Int?, manual: Int?, automatic: Int?, original: Int, loading: Boolean) =
+    pinned ?: manual ?: automatic ?: original.takeUnless { loading }
+
 @Composable
 fun rememberPlayerOrientation(now: Now): PlayerOrientation {
     val activity = checkNotNull(LocalActivity.current)
@@ -65,7 +68,7 @@ fun rememberPlayerOrientation(now: Now): PlayerOrientation {
     var manual by remember(activity, now.clip?.uri, now.index) { mutableStateOf<Int?>(null) }
     val automatic = videoOrientation(now.videoWidth, now.videoHeight, now.aspect)
     // Keep the current direction during preparation, especially between consecutive episodes.
-    val target = pinned ?: manual ?: automatic ?: original.takeUnless { now.loading }
+    val target = orientationTarget(pinned, manual, automatic, original, now.loading)
     val windowed = activity.isInPictureInPictureMode || activity.isInMultiWindowMode
     LaunchedEffect(activity, target, windowed, config.orientation) {
         if (!windowed && target != null && activity.requestedOrientation != target) {
@@ -94,8 +97,10 @@ fun rememberPlayerOrientation(now: Now): PlayerOrientation {
 
 internal fun scrubPosition(start: Long, duration: Long, fraction: Float): Long {
     if (duration <= 0) return 0
+    val base = start.coerceIn(0L, duration)
+    if (!fraction.isFinite()) return base
     val delta = (fraction.coerceIn(-1f, 1f) * minOf(duration, 180_000L)).roundToLong()
-    return (start + delta).coerceIn(0L, duration)
+    return base + delta.coerceIn(-base, duration - base)
 }
 
 private fun timeLabel(ms: Long): String {
