@@ -2,7 +2,7 @@
 
 基于 [Moriafly/SaltVideo](https://github.com/Moriafly/SaltVideo) 的社区维护分支，沿用 [GPL-3.0](LICENSE)。本仓库独立维护，与原作者发布的应用使用不同包名和签名。
 
-当前开发版面向 Android 12 及以上，包名为 `io.github.qiu9011.saltvideo`。新工程在 [player](player) 中，原来的 [app](app) 目录保留供对照，不参与构建。
+当前开发版面向 Android 12 及以上，包名为 `io.github.qiu9011.saltvideo`。新工程在 [player](player) 中，原来的 [app](app) 目录保留供对照，不参与构建。模块划分、架构约定、验证方式和后续待办见 [AGENTS.md](AGENTS.md)。
 
 ## 播放
 
