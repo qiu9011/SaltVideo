@@ -1,6 +1,6 @@
 # 椒盐视频 0.4.1-beta
 
-Android 12 及以上（minSdk 31），仅 arm64-v8a。调试签名包，可直接覆盖安装到 `io.github.qiu9011.saltvideo` 的调试版之上；数据库保持 Room v3，不改表结构。
+Android 12 及以上（minSdk 31），仅 arm64-v8a。调试签名包。与 0.4.0-beta 发行包的签名证书不同，从 0.4.0-beta 升级需先卸载旧版再安装；数据库保持 Room v3，不改表结构。
 
 ## 本次内容
 
