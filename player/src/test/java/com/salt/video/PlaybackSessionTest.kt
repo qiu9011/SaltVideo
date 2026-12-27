@@ -71,6 +71,27 @@ class PlaybackSessionTest {
     private fun drain() { while (posted.isNotEmpty()) posted.removeFirst()() }
     private val player get() = players.last()
 
+    @Test fun removedOrFailedPageNeverStartsAnEmptyUriAndCanBeRetried() {
+        for (missing in listOf(true, false)) {
+            val session = session()
+            val count = players.size
+            var fail = true
+            val queue = ClipQueue(4) {
+                if (fail && !missing) error("read")
+                List(4) { i -> clips[i].takeUnless { fail && i == 2 } }
+            }
+            session.open(queue, 2)
+            assertEquals(count, players.size)
+            assertNotNull(session.status.value.error)
+            assertFalse(session.status.value.playing)
+            fail = false
+            session.open(queue, if (missing) 3 else 2)
+            assertEquals(count + 1, players.size)
+            assertEquals(clips[if (missing) 3 else 2], player.request.clip)
+            session.stop()
+        }
+    }
+
     @After fun close() = sessions.forEach { it.destroy() }
 
     @Test fun switchingKeepsPositionIntentSpeedTracksAndGeometry() {

@@ -45,9 +45,9 @@ internal class ClipPages(
     }
     suspend fun item(index: Int): Clip? = page(index / PageSize)[index % PageSize]
 
-    // Index and size are those of this list, with only the pages around index read so far.
+    // Revalidate only the clicked page. get() prefetches neighbours off the critical path.
     suspend fun queue(index: Int): List<Clip> =
-        if (ids.isEmpty()) extras else ClipQueue(size, ::read).also { it.load(index) }
+        if (ids.isEmpty()) extras else ClipQueue(size, ::read).also { it.await(index) }
 
     companion object {
         val empty = ClipPages(LongArray(0))
@@ -90,7 +90,7 @@ internal class ClipQueue(
     suspend fun await(index: Int): Clip? {
         if (index !in 0..<size) return null
         val number = index / PageSize
-        load(index)
+        // A neighbour may be slow or unavailable. Only the requested page gates playback.
         if (synchronized(pages) { number !in pages }) store(number, read(number))
         return synchronized(pages) { pages[number] }?.get(index % PageSize)?.takeIf { it.uri.isNotEmpty() }
     }

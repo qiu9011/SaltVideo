@@ -40,7 +40,14 @@ internal class PlaybackSession(
     override fun mediaFormats() = player?.formats().orEmpty()
     override fun tracks() { player?.refreshTracks() }
 
-    private val queue = PlaybackQueue({ state }, scope) { next, at ->
+    private val queue = PlaybackQueue({ state }, scope, unavailable = { next, message ->
+        item?.subtitleJob?.cancel()
+        releasePlayer()
+        item = null
+        host.closeNetwork()
+        host.abandonFocus()
+        playback.publish(next.copy(playing = false, error = message))
+    }) { next, at ->
         item?.subtitleJob?.cancel()
         start(PlaybackItem(BackendSwitch(settings, sourceTraits(host.display(true), null, null))), next, at)
     }

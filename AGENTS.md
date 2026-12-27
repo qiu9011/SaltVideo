@@ -1,6 +1,6 @@
 # 给后续开发者 / Agent 的交接说明
 
-当前版本 `0.4.0-beta`（versionCode 8），minSdk 31，仅打包 `arm64-v8a`。包名 `io.github.qiu9011.saltvideo`。
+当前版本 `0.4.1-beta`（versionCode 9），minSdk 31，仅打包 `arm64-v8a`。包名 `io.github.qiu9011.saltvideo`。
 本文件说明 0.4.0-beta 这一轮做了什么、代码怎么分层、哪些约定不能破坏、怎么验证和继续做。
 更早的历史见 `README.md` 与 `player/VERIFICATION.md`。
 

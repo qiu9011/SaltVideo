@@ -26,9 +26,19 @@ internal fun mediaDelta(stored: LongArray, changed: List<IndexedVideo>, visible:
     if (stored.isNotEmpty() && stored[0] < 0) return null
     val reported = LinkedHashMap<Long, IndexedVideo>()
     for (row in changed) reported[row.uri.substringAfterLast('/').toLongOrNull() ?: return null] = row
-    if (visible.any { stored.binarySearch(it) < 0 && it !in reported }) return null
-    return MediaDelta(reported.filterKeys { visible.binarySearch(it) >= 0 }.values.toList(),
-        stored.filter { visible.binarySearch(it) < 0 })
+    // Both lists are sorted. Consume equal runs together so duplicate IDs are harmless.
+    val removed = ArrayList<Long>()
+    var i = 0
+    var j = 0
+    while (j < visible.size) {
+        val id = visible[j++]
+        while (i < stored.size && stored[i] < id) removed.add(stored[i++])
+        if ((i == stored.size || stored[i] != id) && id !in reported) return null
+        while (i < stored.size && stored[i] == id) i++
+        while (j < visible.size && visible[j] == id) j++
+    }
+    while (i < stored.size) removed.add(stored[i++])
+    return MediaDelta(reported.filterKeys { visible.binarySearch(it) >= 0 }.values.toList(), removed)
 }
 
 internal data class SourceUpdate(

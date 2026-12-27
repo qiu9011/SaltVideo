@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -62,7 +62,6 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
-import java.util.Locale
 import javax.net.ssl.SSLException
 
 internal const val NETWORK_LOCAL_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -87,6 +86,11 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var onPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
 
+    // orderedEntries puts all directories before playable files.
+    val playable = remember(entries) {
+        val first = entries.indexOfFirst { !it.directory }
+        if (first < 0) emptyList() else entries.subList(first, entries.size)
+    }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val action = onPermission
         onPermission = null
@@ -120,9 +124,7 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
         scope.launch {
             try {
                 entries = withContext(Dispatchers.IO) {
-                    target.list(directory)
-                        .filter { it.directory || it.isPlayable() }
-                        .sortedWith(compareBy<NetworkEntry> { !it.directory }.thenBy { it.name.lowercase(Locale.ROOT) })
+                    target.list(directory).orderedEntries()
                 }
                 remote = target
                 path = directory
@@ -311,15 +313,15 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
                 }
             }
             if (current != null) {
-                val playable = entries.filter(NetworkEntry::isPlayable)
-                items(entries, key = { it.name }) { entry ->
+                val directoryCount = entries.size - playable.size
+                itemsIndexed(entries, key = { _, entry -> entry.name }) { index, entry ->
                     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = .94f), shape = SaltShapes.Tile) {
                         ListItem(
                             modifier = Modifier.clickable(enabled = !busy) {
                                 if (entry.directory) {
                                     runWithLocalAccess(current.host) { load(current, entry.path) }
                                 } else {
-                                    val start = playable.indexOf(entry)
+                                    val start = index - directoryCount
                                     if (start >= 0) {
                                         runWithLocalAccess(current.host) {
                                             busy = false

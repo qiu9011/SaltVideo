@@ -95,12 +95,18 @@ fun rememberPlayerOrientation(now: Now, allowRotation: Boolean): PlayerOrientati
     })
 }
 
+internal fun shiftedPosition(start: Long, duration: Long, delta: Long): Long {
+    if (duration <= 0) return 0
+    val base = start.coerceIn(0L, duration)
+    return base + delta.coerceIn(-base, duration - base)
+}
+
 internal fun scrubPosition(start: Long, duration: Long, fraction: Float): Long {
     if (duration <= 0) return 0
     val base = start.coerceIn(0L, duration)
     if (!fraction.isFinite()) return base
     val delta = (fraction.coerceIn(-1f, 1f) * minOf(duration, 180_000L)).roundToLong()
-    return base + delta.coerceIn(-base, duration - base)
+    return shiftedPosition(base, duration, delta)
 }
 
 private fun timeLabel(ms: Long): String {
@@ -223,7 +229,7 @@ fun BoxScope.PlayerGestures(
                 if (shift == 0L) {
                     engine.pause(state.playing)
                 } else if (state.duration > 0 && state.error == null) {
-                    val target = (engine.currentPosition() + shift).coerceIn(0, state.duration)
+                    val target = shiftedPosition(engine.currentPosition(), state.duration, shift)
                     engine.seek(target)
                     hint = Hint(if (shift < 0) Icons.Rounded.Replay10 else Icons.Rounded.Forward10,
                         if (shift < 0) "后退" else "前进", timeLabel(target), target.toFloat() / state.duration)

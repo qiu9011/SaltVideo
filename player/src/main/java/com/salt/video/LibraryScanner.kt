@@ -41,7 +41,11 @@ internal fun mediaCollection(volume: String): Uri = MediaStore.Video.Media.getCo
 internal fun ContentResolver.mediaIds(volume: String): LongArray {
     val cursor = checkNotNull(query(mediaCollection(volume), arrayOf(BaseColumns._ID), null, null, null))
     return cursor.use {
-        buildList { while (it.moveToNext()) add(it.getLong(0)) }.toLongArray()
+        val ids = LongArray(it.count)
+        var n = 0
+        while (it.moveToNext()) ids[n++] = it.getLong(0)
+        check(n == ids.size) { "Media provider returned an incomplete list" }
+        ids
     }
 }
 

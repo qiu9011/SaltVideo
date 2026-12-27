@@ -9,8 +9,7 @@ import android.view.WindowManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import android.os.*
 import android.provider.OpenableColumns
 import android.util.Rational
@@ -39,15 +38,26 @@ import com.moriafly.salt.ui.SaltTheme
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
-internal fun launchDocument(context: Context, action: () -> Unit) {
-    try { action() } catch (_: ActivityNotFoundException) {
-        Toast.makeText(context, "系统文件选择器不可用", Toast.LENGTH_SHORT).show()
-    } catch (_: SecurityException) {
-        Toast.makeText(context, "没有访问文件选择器的权限", Toast.LENGTH_SHORT).show()
-    }
+internal fun documentError(action: () -> Unit): String? = try {
+    action()
+    null
+} catch (_: ActivityNotFoundException) {
+    "系统文件选择器不可用"
+} catch (_: SecurityException) {
+    "没有访问文件选择器的权限"
 }
 
-internal fun acceptedDocument(uri: Uri?) = uri?.takeIf { it.scheme == "content" && !it.authority.isNullOrBlank() }
+internal fun launchDocument(context: Context, action: () -> Unit) {
+    documentError(action)?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+}
+
+internal fun validDocument(scheme: String?, authority: String?) =
+    scheme == "content" && !authority.isNullOrBlank()
+
+internal fun acceptedDocument(uri: Uri?) = uri?.takeIf { validDocument(it.scheme, it.authority) }
+
+internal fun pauseOnPipChange(previous: Boolean, current: Boolean, started: Boolean) =
+    previous && !current && !started
 
 internal fun pauseOnStop(changing: Boolean, pip: Boolean, background: Boolean) =
     !changing && !pip && !background
@@ -65,13 +75,11 @@ internal fun returnOrientation(home: Int, windowed: Boolean, external: Boolean):
     else -> null
 }
 
-// Ticks stop here instead of recomposing the theme, the library and the transition.
-@Composable
-private fun LivePlayer(player: PlaybackController, pip: Boolean, closing: Boolean, fullyCovered: Boolean,
-    close: () -> Unit, small: () -> Unit) {
-    val now by player.ui.collectAsState()
-    PlayerScreen(player, now, pip, closing, fullyCovered, close, small)
-}
+internal fun hideLibrary(covered: Boolean, enteringDone: Boolean, rotated: Boolean, returning: Boolean) =
+    covered && !returning && (enteringDone || rotated)
+
+internal fun waitForHomeRotation(restore: Int?, measured: Int, home: Int) =
+    restore != null && measured != home
 
 class MainActivity : ComponentActivity() {
     private val playback by viewModels<PlaybackViewModel> { PlaybackViewModel.Factory }
@@ -144,7 +152,7 @@ class MainActivity : ComponentActivity() {
             val (engine, now) = screen
             val accent = if (dark) Color(0xff9ec5ff) else Color(0xff0966de)
             SaltTheme(configs=SaltConfigs.default(isDarkTheme=dark)) {
-                MaterialTheme(colorScheme=if (prefs.studio) studioColors(dark) else if (dark) darkColorScheme(primary=accent,background=Color(0xff101114),
+                MaterialTheme(colorScheme=if (prefs.studio) remember(dark) { studioColors(dark) } else if (dark) darkColorScheme(primary=accent,background=Color(0xff101114),
                     surface=Color(0xff1b1c20),surfaceContainer=Color(0xff20232a),primaryContainer=Color(0xff173c68),onPrimaryContainer=Color(0xffcfe5ff),secondaryContainer=Color(0xff26354c)) else lightColorScheme(primary=accent,background=Color(0xfff5f6fa),
                     surface=Color.White,surfaceContainer=Color(0xffedf1f7),surfaceContainerLow=Color(0xfff0f3f8),surfaceContainerHigh=Color(0xffe5ebf4),secondaryContainer=Color(0xffe4ecfa),primaryContainer=Color(0xffdceaff),onPrimaryContainer=Color(0xff064c9e))) {
                     Surface(color=MaterialTheme.colorScheme.background) {
@@ -156,7 +164,9 @@ class MainActivity : ComponentActivity() {
                         // Capture once for the whole queue, including automatic and manual rotations.
                         val homeOrientation = remember(covered) { currentOrientation }
                         val measuredOrientation = remember { mutableIntStateOf(currentOrientation) }
-                        var closing by remember(now.clip?.uri) { mutableStateOf(false) }
+                        var returning by remember(covered, now.clip?.uri) { mutableStateOf(false) }
+                        var closing by remember(now.clip?.uri, covered) { mutableStateOf(false) }
+                        val rotated = currentOrientation != homeOrientation
                         val active = engine
                         val close = { closing = true }
                         LaunchedEffect(covered, closing, pip, active) {
@@ -165,24 +175,29 @@ class MainActivity : ComponentActivity() {
                                 closing -> {
                                     playback.pause()
                                     val restore = returnOrientation(homeOrientation, pip || isInMultiWindowMode, externalOnly)
+                                    val resizing = waitForHomeRotation(restore, measuredOrientation.intValue, homeOrientation)
                                     if (restore != null) {
                                         // Keep the SurfaceView covering Home until the window actually resizes.
                                         requestedOrientation = restore
-                                        if (measuredOrientation.intValue != homeOrientation) {
+                                        if (resizing) {
                                             motion.snapTo(1f)
                                             // Some tablets ignore orientation requests. Never trap the user.
-                                            withTimeoutOrNull(700) {
+                                            withTimeoutOrNull(380) {
                                                 snapshotFlow { measuredOrientation.intValue }.first { it == homeOrientation }
                                             }
-                                            withFrameNanos { }
                                         }
                                     }
-                                    motion.animateTo(0f, tween(235, easing = CubicBezierEasing(.38f, 0f, .28f, 1f)))
+                                    // Lay out Home behind an invisible layer before its first visible frame.
+                                    returning = true
+                                    withFrameNanos { }
+                                    // The system crossfade already covers part of a rotating exit.
+                                    motion.animateTo(0f, tween(if (resizing) 110 else 155,
+                                        easing = CubicBezierEasing(.24f, .08f, .22f, 1f)))
                                     playback.stop()
                                     if (intent.action == Intent.ACTION_VIEW) finish()
                                 }
                                 pip -> motion.snapTo(1f)
-                                else -> motion.animateTo(1f, tween(295, easing = CubicBezierEasing(.20f, .72f, .22f, 1f)))
+                                else -> motion.animateTo(1f, tween(185, easing = CubicBezierEasing(.20f, .72f, .22f, 1f)))
                             }
                         }
                         SideEffect {
@@ -191,9 +206,22 @@ class MainActivity : ComponentActivity() {
                                 isAppearanceLightNavigationBars = !dark
                             }
                         }
-                        if (externalOnly) Box(Modifier.fillMaxSize().background(Color.Black))
-                        if (!externalOnly) Box(Modifier.fillMaxSize().layout { measurable, constraints ->
-                            if (covered && fullyCovered) layout(constraints.maxWidth, constraints.maxHeight) {}
+                        if (externalOnly) Box(Modifier.fillMaxSize().zIndex(1f).graphicsLayer {
+                            alpha = if (covered) 1f - motion.value else 1f
+                        }.background(Color.Black))
+                        // Only the library fades. Both SurfaceViews stay in window coordinates,
+                        // even when the system rotates during the first video frame.
+                        if (!externalOnly) Box(Modifier.fillMaxSize().zIndex(1f).graphicsLayer {
+                            val zoom = if (covered) 1f + .028f * motion.value else 1f
+                            scaleX = zoom
+                            scaleY = zoom
+                            alpha = when {
+                                !covered -> 1f
+                                rotated && !returning -> 0f
+                                else -> 1f - motion.value
+                            }
+                        }.background(MaterialTheme.colorScheme.background).layout { measurable, constraints ->
+                            if (hideLibrary(covered, fullyCovered, rotated, returning)) layout(constraints.maxWidth, constraints.maxHeight) {}
                             else {
                                 val page = measurable.measure(constraints)
                                 layout(page.width, page.height) { page.place(0, 0) }
@@ -212,27 +240,18 @@ class MainActivity : ComponentActivity() {
                         }
                         if (active != null && now.clip != null) {
                             BackHandler(onBack = close)
-                            Box(Modifier.fillMaxSize().graphicsLayer { alpha = motion.value * .35f }.background(Color.Black))
-                            // Move the SurfaceView with its host. Alpha alone cannot fade
-                            // the separately composed video layer on Android 12.
                             Box(Modifier.fillMaxSize().onSizeChanged {
                                 measuredOrientation.intValue = if (it.width > it.height)
                                     Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
-                            }.graphicsLayer {
-                                val remaining = 1f - motion.value
-                                translationY = size.height * remaining
-                                val radius = 28.dp * (remaining * 4f).coerceAtMost(1f)
-                                shape = RoundedCornerShape(topStart = radius, topEnd = radius)
-                                clip = true
                             }) {
-                                LivePlayer(active, pip, closing, fullyCovered, close) {
+                                PlayerScreen(active, now, pip, closing, fullyCovered, close) {
                                     val ratio = now.aspect.coerceIn(1f / 2.38f, 2.38f)
                                     runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder()
                                         .setAspectRatio(Rational((ratio * 10_000).roundToInt(),10_000)).build()) }
                                         .onFailure { Toast.makeText(this@MainActivity, "当前无法使用画中画", Toast.LENGTH_SHORT).show() }
                                 }
                             }
-                            if (closing || !fullyCovered) Box(Modifier.fillMaxSize().pointerInput(Unit) {
+                            if (closing || !fullyCovered) Box(Modifier.fillMaxSize().zIndex(2f).pointerInput(Unit) {
                                 awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
                             })
                         }
@@ -243,7 +262,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode,newConfig)
-        if (pip && !isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
+        if (pauseOnPipChange(pip, isInPictureInPictureMode, lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)))
             playback.onBackground(pause = true)
         pip = isInPictureInPictureMode
     }

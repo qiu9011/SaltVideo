@@ -109,6 +109,17 @@ class NaturalVideoOrder : Comparator<Clip> {
 // stored keys must be rebuilt when that changes.
 class NaturalNameKeys {
     private val collator = nameCollator()
+    // Series titles repeat the same non-numeric runs. Bound both count and input length.
+    private val runs = HashMap<String, ByteArray>()
+    private fun textKey(value: String): ByteArray {
+        runs[value]?.let { return it }
+        val bytes = collator.getCollationKey(value).toByteArray()
+        if (value.length <= 96) {
+            if (runs.size >= 256) runs.clear()
+            runs[value] = bytes
+        }
+        return bytes
+    }
 
     fun key(name: String): ByteArray {
         val out = ByteArrayOutputStream(name.length * 3 + 8)
@@ -126,7 +137,7 @@ class NaturalNameKeys {
                 out.length(i - start)
             } else {
                 out.write(2)
-                val text = collator.getCollationKey(name.substring(start, i)).toByteArray()
+                val text = textKey(name.substring(start, i))
                 // ICU ends every key with a zero that carries no order.
                 val end = if (text.isNotEmpty() && text.last() == 0.toByte()) text.size - 1 else text.size
                 for (x in 0 until end) {

@@ -1,6 +1,8 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.salt.video
 
+import android.content.res.Configuration
+import androidx.compose.ui.platform.LocalConfiguration
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
@@ -73,11 +75,46 @@ private fun TimelineRow(engine: PlaybackController, duration: Long, drag: Long?,
     }
 }
 
+internal fun waitingForRotation(width: Int, height: Int, aspect: Float, orientation: Int): Boolean =
+    when (videoOrientation(width, height, aspect)) {
+        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE -> orientation == Configuration.ORIENTATION_PORTRAIT
+        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT -> orientation == Configuration.ORIENTATION_LANDSCAPE
+        else -> false
+    }
+
+// Keep a single, already decoded thumbnail above the native plane during the first resize.
+// Once revealed, manual rotations and buffering must never bring the thumbnail back.
+@Composable
+private fun PlaybackCover(now: Now, pip: Boolean, closing: Boolean, windowed: Boolean) {
+    val orientation = LocalConfiguration.current.orientation
+    val mismatch = waitingForRotation(now.videoWidth, now.videoHeight, now.aspect, orientation)
+    var revealed by remember(now.clip?.uri, now.index) { mutableStateOf(false) }
+    LaunchedEffect(now.rendered, mismatch, pip, windowed, closing, now.clip?.uri, now.index) {
+        if (!now.rendered || revealed || closing) return@LaunchedEffect
+        if (mismatch && !pip && !windowed) delay(180) // Large screens may ignore orientation requests.
+        withFrameNanos { }
+        revealed = true
+    }
+    AnimatedVisibility(!now.rendered || now.error != null || !revealed || (closing && !pip),
+        enter = if (closing) fadeIn(tween(120)) + scaleIn(tween(150), initialScale = 1.035f)
+            else EnterTransition.None,
+        exit = fadeOut(tween(155)) + scaleOut(tween(175), targetScale = 1.035f)) {
+        val preview = rememberPreview(now.clip)
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (closing && now.rendered) .58f else 1f)),
+            contentAlignment = Alignment.Center) {
+            if (preview != null && now.error == null) Image(
+                preview, contentDescription = null, modifier = Modifier.fillMaxSize(),
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                alpha = if (closing && now.rendered) .32f else .88f)
+        }
+    }
+}
+
 @Composable
 fun PlayerScreen(engine: PlaybackController, now: Now, pip: Boolean, closing: Boolean, fullyCovered: Boolean, close: () -> Unit, small: () -> Unit) {
     val activity = checkNotNull(LocalActivity.current)
     val window = activity.window
-    val orientation = rememberPlayerOrientation(now, fullyCovered && !closing)
+    val orientation = rememberPlayerOrientation(now, !closing && !pip)
     var show by remember(now.clip?.uri, now.index) { mutableStateOf(true) }
     var panel by remember { mutableStateOf(PlayerPanel.Speed) }
     var panelOpen by remember(now.clip?.uri, now.index) { mutableStateOf(false) }
@@ -135,7 +172,7 @@ fun PlayerScreen(engine: PlaybackController, now: Now, pip: Boolean, closing: Bo
         tween(if (panelOpen) 230 else 165), label = "面板与磨砂背景")
     var videoView by remember { mutableStateOf<SurfaceView?>(null) }
     val shade = Color(0xFF050912)
-    MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xffffda66))) {
+    MaterialTheme(colorScheme = remember { darkColorScheme(primary = Color(0xffffda66)) }) {
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
             val width = when (panel) {
                 PlayerPanel.Speed -> (maxWidth * .27f).coerceIn(220.dp, 340.dp).coerceAtMost(maxWidth * .88f)
@@ -166,16 +203,7 @@ fun PlayerScreen(engine: PlaybackController, now: Now, pip: Boolean, closing: Bo
                     })
                 }
             }, modifier = Modifier.align(Alignment.Center).aspectRatio(now.aspect))
-            AnimatedVisibility(!now.rendered || now.error != null,
-                enter = EnterTransition.None, exit = fadeOut(tween(175))) {
-                Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                    val preview = rememberPreview(now.clip)
-                    if (preview != null && now.error == null) Image(
-                        preview, contentDescription = null, modifier = Modifier.fillMaxSize(),
-                        contentScale = androidx.compose.ui.layout.ContentScale.Fit, alpha = .88f,
-                    )
-                }
-            }
+            PlaybackCover(now, pip, closing, activity.isInMultiWindowMode)
             if (!pip && now.rendered) ControlGlass(engine, videoView,
                 (controls || panelOpen) && !now.loading && now.error == null,
                 now.clip?.uri, now.aspect, width, now.playing,
@@ -203,7 +231,7 @@ fun PlayerScreen(engine: PlaybackController, now: Now, pip: Boolean, closing: Bo
             val compact = maxWidth < (if (episodes) 380.dp else 284.dp)
             AnimatedVisibility(controls, modifier = Modifier.align(Alignment.TopCenter),
                 enter = fadeIn(tween(160)) + slideInVertically(tween(220)) { -it / 3 },
-                exit = fadeOut(tween(130)) + slideOutVertically(tween(180)) { -it / 3 }) {
+                exit = if (closing) fadeOut(tween(85)) else fadeOut(tween(130)) + slideOutVertically(tween(180)) { -it / 3 }) {
                 Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to shade.copy(.62f), .52f to shade.copy(.36f), 1f to Color.Transparent))
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
                     .padding(8.dp, 2.dp, 8.dp, 5.dp),
@@ -223,7 +251,7 @@ fun PlayerScreen(engine: PlaybackController, now: Now, pip: Boolean, closing: Bo
             }
             AnimatedVisibility(controls, modifier = Modifier.align(Alignment.BottomCenter),
                 enter = fadeIn(tween(160)) + slideInVertically(tween(220)) { it / 3 },
-                exit = fadeOut(tween(130)) + slideOutVertically(tween(180)) { it / 3 }) {
+                exit = if (closing) fadeOut(tween(85)) else fadeOut(tween(130)) + slideOutVertically(tween(180)) { it / 3 }) {
                 Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to Color.Transparent, .24f to shade.copy(.35f), .67f to shade.copy(.5f), 1f to shade.copy(.7f)))
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                     .padding(horizontal = if (compact) 4.dp else 12.dp).padding(bottom = 4.dp)) {

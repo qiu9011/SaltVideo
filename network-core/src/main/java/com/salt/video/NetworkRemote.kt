@@ -178,3 +178,9 @@ private val networkMediaExtensions = setOf(
 
 fun NetworkEntry.isPlayable() =
     !directory && name.substringAfterLast('.', "").lowercase(Locale.ROOT) in networkMediaExtensions
+
+// Fold once per entry, rather than on both sides of every comparison.
+fun List<NetworkEntry>.orderedEntries(): List<NetworkEntry> =
+    mapNotNull { if (it.directory || it.isPlayable()) it to it.name.lowercase(Locale.ROOT) else null }
+        .sortedWith(compareBy<Pair<NetworkEntry, String>> { !it.first.directory }.thenBy { it.second })
+        .map { it.first }

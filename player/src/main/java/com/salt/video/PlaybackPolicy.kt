@@ -19,6 +19,7 @@ internal fun sourceTraits(display: HdrPolicy, range: DynamicRange?, video: List<
 internal class PlaybackQueue(
     private val state: () -> Now,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val unavailable: (Now, String) -> Unit = { _, _ -> },
     private val load: (Now, Long) -> Unit
 ) {
     private var opening: Job? = null
@@ -31,8 +32,17 @@ internal class PlaybackQueue(
         opening = null
         val now = Now(queue, index, playing = true)
         if (queue is ClipQueue) opening = scope.launch {
-            queue.await(index)
-            load(now, at)
+            val clip = try {
+                queue.await(index)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                ensureActive()
+                unavailable(now, "无法读取播放列表，请重试")
+                return@launch
+            }
+            ensureActive()
+            if (clip == null) unavailable(now, "视频已移除") else load(now, at)
         } else load(now, at)
     }
     fun step(delta: Int) {

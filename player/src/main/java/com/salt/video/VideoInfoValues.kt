@@ -34,13 +34,16 @@ internal fun trackLabel(label: String?, language: String?, mime: String?, channe
 
 internal fun numberTracks(tracks: List<Track>): List<Track> {
     val totals = tracks.groupingBy { it.kind to it.name }.eachCount()
+    val used = totals.keys.toMutableSet()
     val seen = mutableMapOf<Pair<String, String>, Int>()
     return tracks.map { track ->
         val key = track.kind to track.name
         if (totals.getValue(key) == 1) track else {
-            val ordinal = seen.getOrDefault(key, 0) + 1
+            var ordinal = seen.getOrDefault(key, 0)
+            var label: String
+            do { label = "${track.name} · #${++ordinal}" } while (!used.add(track.kind to label))
             seen[key] = ordinal
-            track.copy(name = "${track.name} · #$ordinal")
+            track.copy(name = label)
         }
     }
 }

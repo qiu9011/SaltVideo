@@ -71,7 +71,7 @@ object Library {
             for (request in scanRequests) {
                 if (!watching) { scanner.observeStorage(); watching = true }
                 // Batch bursts from file copies without starving a continuously changing library.
-                delay(maxOf(200L, nextScan - SystemClock.elapsedRealtime()))
+                if (nextScan != 0L) delay(maxOf(200L, nextScan - SystemClock.elapsedRealtime()))
                 nextScan = SystemClock.elapsedRealtime() + 1_000L
                 // Coalesce the notifications already received during the delay.
                 scanRequests.tryReceive()
