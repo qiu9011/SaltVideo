@@ -22,6 +22,9 @@ def verify(variant: str, name: str) -> None:
                 raise ValueError(f"Expected ELF64 AArch64 in {lib}")
         if "lib/arm64-v8a/libffmpegJNI.so" not in libs:
             raise ValueError(f"Missing FFmpeg audio support in {name}")
+        required = {"libmpv.so", "libplayer.so", "libavcodec.so", "libavformat.so", "libavutil.so"}
+        if missing := required - {Path(lib).name for lib in libs}:
+            raise ValueError(f"Missing GSY mpv video libraries: {missing}")
         if "classes.dex" not in archive.namelist():
             raise ValueError(f"No DEX in {name}")
     manifests = BUILD / "intermediates" / "merged_manifests" / variant

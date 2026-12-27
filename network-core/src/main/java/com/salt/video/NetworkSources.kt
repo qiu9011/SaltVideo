@@ -1,7 +1,7 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package com.salt.video
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import androidx.media3.datasource.DataSource
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -26,21 +26,33 @@ object NetworkSources {
     private val sources = mutableMapOf<String, NetworkFile>()
     private var bridge: NetworkBridge? = null
 
+    internal val bridging: Boolean @Synchronized get() = bridge != null
+
     @Synchronized
-    internal fun playlist(remote: NetworkRemote, entries: List<NetworkEntry>): List<Clip> {
-        sources.clear()
+    fun playlist(remote: NetworkRemote, entries: List<NetworkEntry>): List<Clip> {
+        close()
+        val media = when (remote) { is MediaRemote -> remote }
         return entries.map { entry ->
             val token = UUID.randomUUID().toString()
-            sources[token] = NetworkFile(remote, entry)
+            sources[token] = NetworkFile(media, entry)
             Clip(PREFIX + token, entry.name, folder = remote.host, modified = entry.modified)
         }
     }
 
-    suspend fun resolve(uri: String): String {
-        if (!uri.startsWith(PREFIX)) return uri
-        return withContext(Dispatchers.IO) {
-            open(uri.removePrefix(PREFIX))
-        }
+    fun dataSourceFactory(fallback: DataSource.Factory) = DataSource.Factory {
+        NetworkRoutingDataSource(fallback.createDataSource(), ::fileForUri)
+    }
+
+    fun fileForUri(uri: String): NetworkFile {
+        if (!uri.startsWith(PREFIX)) throw NetworkIssue("网络文件地址无效")
+        return findSource(uri.removePrefix(PREFIX))
+            ?: throw NetworkIssue("该网络文件的连接已失效，请重新打开目录")
+    }
+
+    /** Last resort for devices without proxy descriptors. Nothing listens until the first call. */
+    fun bridgeUrl(uri: String): String {
+        if (!uri.startsWith(PREFIX)) throw NetworkIssue("网络文件地址无效")
+        return open(uri.removePrefix(PREFIX))
     }
 
     @Synchronized
@@ -61,7 +73,7 @@ object NetworkSources {
     }
 }
 
-internal data class NetworkFile(val remote: NetworkRemote, val entry: NetworkEntry)
+class NetworkFile internal constructor(internal val remote: MediaRemote, internal val entry: NetworkEntry)
 
 internal class NetworkBridge(private val findSource: (String) -> NetworkFile?) : Closeable {
     private val secret = UUID.randomUUID().toString()
@@ -73,6 +85,7 @@ internal class NetworkBridge(private val findSource: (String) -> NetworkFile?) :
         { runnable -> Thread(runnable, "network-media-reader").apply { isDaemon = true } }
     )
     private val clients = mutableSetOf<Socket>()
+    private val sessions = mutableSetOf<NetworkSession>()
     private val prefix = "/$secret/"
 
     init {
@@ -117,6 +130,7 @@ internal class NetworkBridge(private val findSource: (String) -> NetworkFile?) :
         synchronized(clients) {
             clients.forEach { runCatching { it.close() } }
             clients.clear()
+            sessions.forEach(NetworkSession::abort)
         }
         workers.shutdownNow()
     }
@@ -177,23 +191,31 @@ internal class NetworkBridge(private val findSource: (String) -> NetworkFile?) :
             return
         }
 
-        val data = try {
-            file.remote.read(file.entry, range.first, range.last)
-        } catch (_: Exception) {
-            output.respond("502 Bad Gateway")
-            return
-        }
-        data.use { stream ->
-            output.respond(status, responseHeaders, length)
-            val buffer = ByteArray(128 * 1024)
-            var remaining = length
-            while (remaining > 0) {
-                val count = stream.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-                if (count <= 0) break
-                output.write(buffer, 0, count)
-                remaining -= count
+        val session = file.remote.session(file.entry, size)
+        try {
+            val open = synchronized(clients) { !server.isClosed && sessions.add(session) }
+            if (!open) return
+            val stream = try {
+                session.open(range.first, range.last)
+            } catch (_: Exception) {
+                output.respond("502 Bad Gateway")
+                return
             }
-            output.flush()
+            stream.use {
+                output.respond(status, responseHeaders, length)
+                val buffer = ByteArray(128 * 1024)
+                var remaining = length
+                while (remaining > 0) {
+                    val count = it.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                    if (count <= 0) break
+                    output.write(buffer, 0, count)
+                    remaining -= count
+                }
+                output.flush()
+            }
+        } finally {
+            synchronized(clients) { sessions.remove(session) }
+            session.close()
         }
     }
 

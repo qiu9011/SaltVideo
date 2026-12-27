@@ -13,9 +13,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -23,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
+import kotlin.math.roundToInt
 
 internal enum class PlayerPanel(val title: String) {
     Speed("倍速"), Tracks("字幕与音轨"), Queue("播放列表"), Info("视频信息")
@@ -34,7 +38,7 @@ private val speeds = listOf(.25, .5, .75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3
 internal fun LemonPanel(
     panel: PlayerPanel,
     now: Now,
-    engine: Engine,
+    engine: PlaybackController,
     previousSubtitle: Track?,
     subtitleSize: Float,
     onSize: (Float) -> Unit,
@@ -53,15 +57,23 @@ internal fun LemonPanel(
         ))) {
             Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(panel.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text(panel.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                if (panel == PlayerPanel.Queue && now.queue.size > 1) Text(
+                    "${now.index + 1} / ${now.queue.size}", Modifier.padding(start = 10.dp),
+                    style = MaterialTheme.typography.labelMedium, color = Color.White.copy(.68f))
+                Spacer(Modifier.weight(1f))
                 IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "关闭") }
             }
             HorizontalDivider(Modifier.padding(horizontal = 18.dp), color = Color.White.copy(.12f))
             when (panel) {
                 PlayerPanel.Speed -> SpeedList(engine, now.speed, onDismiss)
-                PlayerPanel.Queue -> LazyColumn(state = rememberLazyListState(now.index.coerceAtLeast(0))) {
+                PlayerPanel.Queue -> LazyColumn(
+                    // Leave the previous item visible for context.
+                    state = rememberLazyListState((now.index - 1).coerceAtLeast(0)),
+                    contentPadding = PaddingValues(top = 6.dp, bottom = 18.dp)) {
                     itemsIndexed(now.queue) { index, clip ->
-                        TrackChoice(clip.title, index == now.index) {
+                        TrackChoice(clip.title.substringBeforeLast('.').ifBlank { clip.title }, index == now.index,
+                            detail = clip.duration.takeIf { it > 0 }?.let(::homeTime)) {
                             if (index != now.index) engine.open(now.queue, index)
                             onDismiss()
                         }
@@ -75,14 +87,14 @@ internal fun LemonPanel(
 }
 
 @Composable
-private fun SpeedList(engine: Engine, speed: Double, onDismiss: () -> Unit) {
+private fun SpeedList(engine: PlaybackController, speed: Double, onDismiss: () -> Unit) {
     val prefs by Prefs.state.collectAsState()
     val first = (speeds.indexOf(speed) - 2).coerceAtLeast(0)
     LazyColumn(state = rememberLazyListState(if (speed <= 1.25) 0 else first),
         contentPadding = PaddingValues(vertical = 8.dp)) {
         items(speeds) { rate ->
             val selected = speed == rate
-            val color by animateColorAsState(if (selected) Color.White else Color.White.copy(.88f),
+            val color by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(.88f),
                 label = "倍速选中")
             Row(
                 Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton) {
@@ -92,7 +104,8 @@ private fun SpeedList(engine: Engine, speed: Double, onDismiss: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(String.format(Locale.ROOT, "×%.2f", rate), color = color, fontSize = 17.sp,
-                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal)
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
                 AnimatedVisibility(selected, enter = scaleIn() + fadeIn(), exit = fadeOut()) {
                     LemonSlice(Modifier.padding(start = 10.dp).size(15.dp))
                 }
@@ -107,7 +120,7 @@ private fun SpeedList(engine: Engine, speed: Double, onDismiss: () -> Unit) {
 
 @Composable
 private fun TrackList(
-    engine: Engine, now: Now, previous: Track?, size: Float,
+    engine: PlaybackController, now: Now, previous: Track?, size: Float,
     onSize: (Float) -> Unit, onLoad: () -> Unit,
 ) {
     val subs = now.tracks.filter { it.kind == "sub" }
@@ -150,8 +163,14 @@ private fun TrackList(
             TrackChoice(track.name, track.selected) { if (!track.selected) engine.select("sub", track.id) }
         }
         item {
-            GroupLabel("字幕大小")
-            Slider(size, onSize, Modifier.padding(horizontal = 18.dp), valueRange = .03f..0.1f)
+            Row(verticalAlignment = Alignment.Bottom) {
+                GroupLabel("字幕大小")
+                Spacer(Modifier.weight(1f))
+                Text("${(size / .053f * 100).roundToInt()}%", Modifier.padding(end = 18.dp, bottom = 4.dp),
+                    style = MaterialTheme.typography.labelMedium, color = Color.White.copy(.68f))
+            }
+            Slider(size, onSize, Modifier.padding(horizontal = 18.dp).semantics { contentDescription = "字幕大小" },
+                valueRange = .03f..0.1f)
         }
         if (audio.isNotEmpty()) item { GroupLabel("音轨") }
         items(audio) { track ->
@@ -162,7 +181,7 @@ private fun TrackList(
 
 @Composable
 private fun GroupLabel(text: String) {
-    Text(text, Modifier.padding(start = 18.dp, top = 16.dp, bottom = 4.dp),
+    Text(text, Modifier.padding(start = 18.dp, top = 16.dp, bottom = 4.dp).semantics { heading() },
         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
 }
 
@@ -177,15 +196,19 @@ private fun ToggleRow(label: String, checked: Boolean, change: (Boolean) -> Unit
 }
 
 @Composable
-private fun TrackChoice(label: String, selected: Boolean, action: () -> Unit) {
+private fun TrackChoice(label: String, selected: Boolean, detail: String? = null, action: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     val tint by animateColorAsState(if (selected) accent else Color.White, tween(160), label = "选轨")
     val fill by animateColorAsState(if (selected) accent.copy(.10f) else Color.Transparent,
         tween(180), label = "选中背景")
-    Row(Modifier.fillMaxWidth().background(fill).selectable(selected, role = Role.RadioButton, onClick = action)
-        .heightIn(min = 48.dp).padding(horizontal = 18.dp, vertical = 10.dp),
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(SaltShapes.Control).background(fill)
+        .selectable(selected, role = Role.RadioButton, onClick = action)
+        .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), color = tint, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(label, color = tint, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (detail != null) Text(detail, color = Color.White.copy(.62f), style = MaterialTheme.typography.labelSmall)
+        }
         Box(Modifier.size(24.dp)) {
             androidx.compose.animation.AnimatedVisibility(selected, enter = fadeIn() + scaleIn(initialScale = .55f),
                 exit = fadeOut(tween(100)) + scaleOut()) {

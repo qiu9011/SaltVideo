@@ -12,7 +12,6 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.MediaStore
 import android.provider.MediaStore.MediaColumns
-import java.text.Collator
 import java.util.Locale
 
 internal enum class VideoAccess { Full, Selected, Denied }
@@ -39,9 +38,17 @@ private val mediaColumns = arrayOf(
 
 internal fun mediaCollection(volume: String): Uri = MediaStore.Video.Media.getContentUri(volume)
 
-internal fun ContentResolver.readMedia(volume: String): List<IndexedVideo> {
+internal fun ContentResolver.mediaIds(volume: String): LongArray {
+    val cursor = checkNotNull(query(mediaCollection(volume), arrayOf(BaseColumns._ID), null, null, null))
+    return cursor.use {
+        buildList { while (it.moveToNext()) add(it.getLong(0)) }.toLongArray()
+    }
+}
+
+internal fun ContentResolver.readMedia(volume: String, since: Long? = null): List<IndexedVideo> {
     val collection = mediaCollection(volume)
-    val cursor = checkNotNull(query(collection, mediaColumns, null, null, null))
+    val selection = since?.let { "${MediaColumns.GENERATION_MODIFIED} > ?" }
+    val cursor = checkNotNull(query(collection, mediaColumns, selection, since?.let { arrayOf(it.toString()) }, null))
     return cursor.use {
         val id = it.getColumnIndexOrThrow(BaseColumns._ID)
         val title = it.getColumnIndexOrThrow(MediaColumns.DISPLAY_NAME)
@@ -60,7 +67,8 @@ internal fun ContentResolver.readMedia(volume: String): List<IndexedVideo> {
                         folder = it.getString(folder).orEmpty().trim('/'),
                         duration = it.getLong(duration).coerceAtLeast(0),
                         modified = it.getLong(modified).coerceAtLeast(0) * 1000,
-                    ).apply { if (sizeColumn >= 0) bytes = it.getLong(sizeColumn).coerceAtLeast(0) },
+                        bytes = if (sizeColumn >= 0) it.getLong(sizeColumn).coerceAtLeast(0) else 0,
+                    ),
                 )
             }
         }
@@ -97,6 +105,7 @@ internal fun ContentResolver.readTree(tree: Uri, watched: MutableSet<Uri>): List
         val cursor = checkNotNull(query(children, documentColumns, null, null, null))
         cursor.use {
             it.notificationUris?.let(watched::addAll)
+            check(it.extras.getString(DocumentsContract.EXTRA_ERROR) == null) { "Folder query failed" }
             check(!it.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) { "Folder is still loading" }
             val id = it.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
             val title = it.getColumnIndex(Document.COLUMN_DISPLAY_NAME)
@@ -115,7 +124,8 @@ internal fun ContentResolver.readTree(tree: Uri, watched: MutableSet<Uri>): List
                     result[uri] = IndexedVideo(
                         source, uri, name, path, 0,
                         if (modified >= 0) it.getLong(modified).coerceAtLeast(0) else 0,
-                    ).apply { if (sizeColumn >= 0) bytes = it.getLong(sizeColumn).coerceAtLeast(0) }
+                        if (sizeColumn >= 0) it.getLong(sizeColumn).coerceAtLeast(0) else 0,
+                    )
                 }
             }
         }
@@ -136,50 +146,5 @@ internal fun isVideoDocument(mimeType: String?, name: String): Boolean {
         type == null || type.isBlank() || type == "application/octet-stream" ->
             name.substringAfterLast('.', "").lowercase(Locale.ROOT) in videoExtensions
         else -> false
-    }
-}
-
-internal class NaturalVideoOrder : Comparator<Clip> {
-    private val collator = Collator.getInstance(Locale.SIMPLIFIED_CHINESE).apply {
-        strength = Collator.PRIMARY
-    }
-    // Allocate collation keys only for unequal text. Numeric runs stay in the
-    // original string, including episode numbers too large for a Long.
-    private val keys = HashMap<String, java.text.CollationKey>()
-    private fun key(text: String) = keys.getOrPut(text) { collator.getCollationKey(text) }
-
-    override fun compare(a: Clip, b: Clip): Int = compareNames(a.title, b.title)
-        .takeIf { it != 0 } ?: compareNames(a.folder, b.folder)
-        .takeIf { it != 0 } ?: a.uri.compareTo(b.uri)
-
-    fun compareNames(left: String, right: String): Int {
-        if (left == right) return 0
-        var i = 0
-        var j = 0
-        while (i < left.length && j < right.length) {
-            val digit = left[i].isDigit()
-            if (digit != right[j].isDigit()) return if (digit) -1 else 1
-            val a = i
-            val b = j
-            do { i++ } while (i < left.length && left[i].isDigit() == digit)
-            do { j++ } while (j < right.length && right[j].isDigit() == digit)
-            if (!digit) {
-                if (i-a == j-b && left.regionMatches(a, right, b, i-a)) continue
-                val cmp = key(left.substring(a, i)).compareTo(key(right.substring(b, j)))
-                if (cmp != 0) return cmp
-                continue
-            }
-            var x = a
-            var y = b
-            while (x < i && left[x].digitToInt() == 0) x++
-            while (y < j && right[y].digitToInt() == 0) y++
-            if (i-x != j-y) return (i-x).compareTo(j-y)
-            while (x < i) {
-                val cmp = left[x++].digitToInt() - right[y++].digitToInt()
-                if (cmp != 0) return cmp
-            }
-            if (i-a != j-b) return (i-a).compareTo(j-b)
-        }
-        return (left.length - i).compareTo(right.length - j)
     }
 }

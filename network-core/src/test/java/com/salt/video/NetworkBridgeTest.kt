@@ -2,10 +2,11 @@ package com.salt.video
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.ByteArrayInputStream
-import java.io.InputStream
 import java.net.Proxy
 import java.net.URI
 import java.util.UUID
@@ -30,12 +31,8 @@ class NetworkBridgeTest {
     @Test
     fun servesRemoteBytesAndReportsUnsatisfiableRanges() {
         val entry = NetworkEntry(listOf("clip.mp4"), directory = false, size = payload.size.toLong())
-        val remote = object : NetworkRemote {
-            override val host = "test.local"
-            override fun list(path: List<String>) = listOf(entry)
-            override fun size(entry: NetworkEntry) = entry.size
-            override fun read(entry: NetworkEntry, first: Long, last: Long): InputStream =
-                ByteArrayInputStream(payload, first.toInt(), (last - first + 1).toInt())
+        val remote = FakeRemote(10) { first, last ->
+            ByteArrayInputStream(payload, first.toInt(), (last - first + 1).toInt())
         }
         val token = UUID.randomUUID().toString()
         NetworkBridge { candidate -> if (candidate == token) NetworkFile(remote, entry) else null }.use { bridge ->
@@ -62,6 +59,46 @@ class NetworkBridgeTest {
             val origin = URI(url)
             assertEquals(404, request("http://127.0.0.1:" + origin.port + "/incorrect/" + token).status)
         }
+    }
+
+    @Test
+    fun everyValidOpenRangeEndsAtTheFileSize() {
+        val random = kotlin.random.Random(20261226)
+        repeat(3000) {
+            val size = random.nextLong(1, Long.MAX_VALUE)
+            val start = random.nextLong(size)
+            assertEquals(start until size, networkByteRange("bytes=$start-", size))
+            assertNull(networkByteRange("bytes=$size-", size))
+        }
+    }
+
+    @Test
+    fun nothingListensUntilTheFallbackIsUsedAndItsPortIsReleased() {
+        val remote = FakeRemote(10) { first, _ -> ByteArrayInputStream(payload, first.toInt(), 10) }
+        val entry = NetworkEntry(listOf("clip.mp4"), false, 10)
+        fun refused(url: String) = assertThrows(java.net.ConnectException::class.java) {
+            java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", URI(url).port), 1_000) }
+        }
+        try {
+            val uri = NetworkSources.playlist(remote, listOf(entry)).single().uri
+            RemoteAccess(NetworkSources.fileForUri(uri), 10).use { assertEquals(4, it.readAt(3, 4, ByteArray(4))) }
+            NetworkRangeReader(NetworkSources.fileForUri(uri), 0, -1).use { it.read(ByteArray(4), 0, 4) }
+            assertFalse(NetworkSources.bridging)
+
+            val first = NetworkSources.bridgeUrl(uri)
+            assertEquals(first, NetworkSources.bridgeUrl(uri))
+            assertArrayEquals(payload, request(first).data)
+            val next = NetworkSources.playlist(remote, listOf(entry)).single().uri
+            assertFalse(NetworkSources.bridging)
+            refused(first)
+            val second = NetworkSources.bridgeUrl(next)
+            assertArrayEquals(payload, request(second).data)
+            NetworkSources.close()
+            refused(second)
+        } finally {
+            NetworkSources.close()
+        }
+        assertEquals(0, remote.live.get())
     }
 
     private data class Response(

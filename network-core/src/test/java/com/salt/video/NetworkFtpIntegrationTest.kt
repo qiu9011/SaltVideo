@@ -20,18 +20,26 @@ class NetworkFtpIntegrationTest {
             val wrong = makeNetworkRemote(NetworkProtocol.FTP, server.address, "viewer", "wrong", "")
             assertThrows(NetworkIssue::class.java) { wrong.list(emptyList()) }
 
-            val remote = makeNetworkRemote(NetworkProtocol.FTP, server.address, "viewer", "example", "")
+            val remote = makeNetworkRemote(NetworkProtocol.FTP, server.address, "viewer", "example", "") as MediaRemote
             val (folder, video) = remote.list(emptyList())
             assertEquals(NetworkEntry(listOf("Films"), directory = true, size = 0), folder)
             assertEquals(NetworkEntry(listOf("视频.mp4"), directory = false, size = 10), video)
             assertEquals(10L, remote.size(video))
-            assertArrayEquals("456789".toByteArray(), remote.read(video, 4, 9).use { it.readBytes() })
+            assertArrayEquals("456789".toByteArray(), remote.session(video, 10).use { s -> s.open(4, 9).use { it.readBytes() } })
+            NetworkRangeReader(NetworkFile(remote, video), 3, 2).use { reader ->
+                val buffer = ByteArray(10)
+                var used = 0
+                while (reader.remaining > 0) used += reader.read(buffer, used, buffer.size - used)
+                assertArrayEquals("34".toByteArray(), buffer.copyOf(used))
+                assertEquals(-1, reader.read(buffer, 0, buffer.size))
+            }
 
-            assertEquals(2, server.commands.count { it == "TYPE I" })
-            assertEquals(2, server.commands.count { it == "PASV" })
+            assertEquals(3, server.commands.count { it == "TYPE I" })
+            assertEquals(3, server.commands.count { it == "PASV" })
             assertTrue("CWD /media" in server.commands)
             assertTrue("MLSD" in server.commands)
             assertTrue("REST 4" in server.commands)
+            assertTrue("REST 3" in server.commands)
             assertTrue("RETR /media/视频.mp4" in server.commands)
         }
     }

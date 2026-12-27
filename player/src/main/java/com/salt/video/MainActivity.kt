@@ -4,6 +4,13 @@ import android.app.PictureInPictureParams
 import android.content.*
 import android.content.res.Configuration
 import android.net.Uri
+import android.content.pm.ActivityInfo
+import android.view.WindowManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.dp
 import android.os.*
 import android.provider.OpenableColumns
 import android.util.Rational
@@ -25,13 +32,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.core.Animatable
 import androidx.core.view.WindowCompat
 import kotlin.math.roundToInt
-import androidx.lifecycle.lifecycleScope
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.moriafly.salt.ui.SaltConfigs
 import com.moriafly.salt.ui.SaltTheme
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.flow.first
 
 internal fun launchDocument(context: Context, action: () -> Unit) {
     try { action() } catch (_: ActivityNotFoundException) {
@@ -52,7 +58,24 @@ internal fun darkAppearance(theme: String, system: Boolean) = when (theme) {
     else -> system
 }
 
+internal fun returnOrientation(home: Int, windowed: Boolean, external: Boolean): Int? = when {
+    windowed || external -> null
+    home == Configuration.ORIENTATION_PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+    home == Configuration.ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    else -> null
+}
+
+// Ticks stop here instead of recomposing the theme, the library and the transition.
+@Composable
+private fun LivePlayer(player: PlaybackController, pip: Boolean, closing: Boolean, fullyCovered: Boolean,
+    close: () -> Unit, small: () -> Unit) {
+    val now by player.ui.collectAsState()
+    PlayerScreen(player, now, pip, closing, fullyCovered, close, small)
+}
+
 class MainActivity : ComponentActivity() {
+    private val playback by viewModels<PlaybackViewModel> { PlaybackViewModel.Factory }
+    private val options get() = (application as VideoApp).options
     private val connection by lazy {
         MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java)))
             .buildAsync()
@@ -72,15 +95,20 @@ class MainActivity : ComponentActivity() {
     })
     private fun openUri(uri: Uri) {
         if (uri.scheme !in setOf("content","https","http")) return
-        lifecycleScope.launch {
+        if (uri.scheme != "content" && networkHttpUrl(uri.toString()) == null) {
+            Toast.makeText(this, "网络地址无效，请通过服务器表单填写账号", Toast.LENGTH_SHORT).show()
+            if (externalOnly) finish()
+            return
+        }
+        val resolver = applicationContext.contentResolver
+        playback.open {
             val title = withContext(Dispatchers.IO) {
                 if (uri.scheme == "content") runCatching {
-                    contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)
+                    resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)
                         ?.use { if (it.moveToFirst()) it.getString(0) else null }
                 }.getOrNull() else uri.lastPathSegment
             }
-            PlaybackService.current.filterNotNull().first().open(
-                listOf(Clip(uri.toString(),title?.takeIf { it.isNotBlank() } ?: "外部媒体")),0)
+            listOf(Clip(uri.toString(),title?.takeIf { it.isNotBlank() } ?: "外部媒体")) to 0
         }
     }
 
@@ -94,11 +122,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         externalOnly = intent.action == Intent.ACTION_VIEW
         enableEdgeToEdge()
+        window.attributes = window.attributes.apply {
+            rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_CROSSFADE
+        }
         connection.addListener({
             if (runCatching { connection.get() }.isFailure)
                 Toast.makeText(this,"播放器服务连接失败",Toast.LENGTH_LONG).show()
         },mainExecutor)
-        if (externalOnly && (savedInstanceState == null || PlaybackService.current.value?.ui?.value?.clip == null)) {
+        if (externalOnly && (savedInstanceState == null || playback.idle)) {
             val uri = intent.data
             if (uri == null || uri.scheme !in setOf("content", "https", "http")) {
                 finish()
@@ -107,10 +138,10 @@ class MainActivity : ComponentActivity() {
             openUri(uri)
         }
         setContent {
-            val prefs by Prefs.state.collectAsState()
+            val prefs by options.state.collectAsState()
             val dark = darkAppearance(prefs.theme, isSystemInDarkTheme())
-            val engine by PlaybackService.current.collectAsState()
-            val now = engine?.ui?.collectAsState()?.value ?: Now()
+            val screen by playback.state.collectAsState()
+            val (engine, now) = screen
             val accent = if (dark) Color(0xff9ec5ff) else Color(0xff0966de)
             SaltTheme(configs=SaltConfigs.default(isDarkTheme=dark)) {
                 MaterialTheme(colorScheme=if (prefs.studio) studioColors(dark) else if (dark) darkColorScheme(primary=accent,background=Color(0xff101114),
@@ -120,6 +151,11 @@ class MainActivity : ComponentActivity() {
                         // Keep the back stack, search and network state. Skip layout and drawing behind video.
                         val covered = now.clip != null
                         val motion = remember { Animatable(0f) }
+                        val fullyCovered by remember { derivedStateOf { motion.value >= 1f } }
+                        val currentOrientation = LocalConfiguration.current.orientation
+                        // Capture once for the whole queue, including automatic and manual rotations.
+                        val homeOrientation = remember(covered) { currentOrientation }
+                        val measuredOrientation = remember { mutableIntStateOf(currentOrientation) }
                         var closing by remember(now.clip?.uri) { mutableStateOf(false) }
                         val active = engine
                         val close = { closing = true }
@@ -127,12 +163,26 @@ class MainActivity : ComponentActivity() {
                             when {
                                 !covered -> motion.snapTo(0f)
                                 closing -> {
-                                    motion.animateTo(0f, tween(255))
-                                    active?.stop()
+                                    playback.pause()
+                                    val restore = returnOrientation(homeOrientation, pip || isInMultiWindowMode, externalOnly)
+                                    if (restore != null) {
+                                        // Keep the SurfaceView covering Home until the window actually resizes.
+                                        requestedOrientation = restore
+                                        if (measuredOrientation.intValue != homeOrientation) {
+                                            motion.snapTo(1f)
+                                            // Some tablets ignore orientation requests. Never trap the user.
+                                            withTimeoutOrNull(700) {
+                                                snapshotFlow { measuredOrientation.intValue }.first { it == homeOrientation }
+                                            }
+                                            withFrameNanos { }
+                                        }
+                                    }
+                                    motion.animateTo(0f, tween(235, easing = CubicBezierEasing(.38f, 0f, .28f, 1f)))
+                                    playback.stop()
                                     if (intent.action == Intent.ACTION_VIEW) finish()
                                 }
                                 pip -> motion.snapTo(1f)
-                                else -> motion.animateTo(1f, tween(325))
+                                else -> motion.animateTo(1f, tween(295, easing = CubicBezierEasing(.20f, .72f, .22f, 1f)))
                             }
                         }
                         SideEffect {
@@ -142,21 +192,16 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         if (externalOnly) Box(Modifier.fillMaxSize().background(Color.Black))
-                        if (!externalOnly) Box(Modifier.graphicsLayer {
-                            scaleX = 1f - .055f * motion.value
-                            scaleY = scaleX
-                            alpha = 1f - .72f * motion.value
-                        }.layout { measurable, constraints ->
-                            if (covered && motion.value >= 1f) layout(constraints.minWidth, constraints.minHeight) {}
+                        if (!externalOnly) Box(Modifier.fillMaxSize().layout { measurable, constraints ->
+                            if (covered && fullyCovered) layout(constraints.maxWidth, constraints.maxHeight) {}
                             else {
                                 val page = measurable.measure(constraints)
                                 layout(page.width, page.height) { page.place(0, 0) }
                             }
                         }) {
-                            LibraryBackdrop(prefs, dark)
                             ClipActionsHost {
                                 Home(
-                                    { q, i -> engine?.open(q, i) },
+                                    { q, i -> playback.open(q, i) },
                                     { launchDocument(this@MainActivity) {
                                         file.launch(arrayOf("video/*","audio/*","application/x-matroska"))
                                     } },
@@ -167,20 +212,27 @@ class MainActivity : ComponentActivity() {
                         }
                         if (active != null && now.clip != null) {
                             BackHandler(onBack = close)
+                            Box(Modifier.fillMaxSize().graphicsLayer { alpha = motion.value * .35f }.background(Color.Black))
                             // Move the SurfaceView with its host. Alpha alone cannot fade
                             // the separately composed video layer on Android 12.
-                            Box(Modifier.fillMaxSize().graphicsLayer {
-                                translationY = size.height * (1f - motion.value)
+                            Box(Modifier.fillMaxSize().onSizeChanged {
+                                measuredOrientation.intValue = if (it.width > it.height)
+                                    Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+                            }.graphicsLayer {
+                                val remaining = 1f - motion.value
+                                translationY = size.height * remaining
+                                val radius = 28.dp * (remaining * 4f).coerceAtMost(1f)
+                                shape = RoundedCornerShape(topStart = radius, topEnd = radius)
                                 clip = true
                             }) {
-                                PlayerScreen(active, now, pip, close) {
+                                LivePlayer(active, pip, closing, fullyCovered, close) {
                                     val ratio = now.aspect.coerceIn(1f / 2.38f, 2.38f)
                                     runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder()
                                         .setAspectRatio(Rational((ratio * 10_000).roundToInt(),10_000)).build()) }
                                         .onFailure { Toast.makeText(this@MainActivity, "当前无法使用画中画", Toast.LENGTH_SHORT).show() }
                                 }
                             }
-                            if (closing || motion.value < 1f) Box(Modifier.fillMaxSize().pointerInput(Unit) {
+                            if (closing || !fullyCovered) Box(Modifier.fillMaxSize().pointerInput(Unit) {
                                 awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
                             })
                         }
@@ -192,7 +244,7 @@ class MainActivity : ComponentActivity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode,newConfig)
         if (pip && !isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
-            PlaybackService.current.value?.pause(true)
+            playback.onBackground(pause = true)
         pip = isInPictureInPictureMode
     }
     override fun onResume() {
@@ -201,9 +253,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onStop() {
         super.onStop()
-        if (pauseOnStop(isChangingConfigurations, isInPictureInPictureMode, Prefs.state.value.background))
-            PlaybackService.current.value?.pause(true)
-        else PlaybackService.current.value?.save()
+        playback.onBackground(pauseOnStop(isChangingConfigurations, isInPictureInPictureMode, options.state.value.background))
     }
     override fun onDestroy() {
         MediaController.releaseFuture(connection)

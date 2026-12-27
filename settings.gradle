@@ -4,4 +4,8 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "SaltVideo"
+include ':media-core'
+include ':playback-core'
+include ':network-core'
 include ':player'
+include ':benchmark'

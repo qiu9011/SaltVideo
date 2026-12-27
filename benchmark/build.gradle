@@ -1,0 +1,40 @@
+plugins {
+    id 'com.android.test'
+}
+
+android {
+    namespace 'com.salt.video.benchmark'
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
+    targetProjectPath = ':player'
+    experimentalProperties['android.experimental.self-instrumenting'] = true
+    defaultConfig {
+        minSdk 31
+        ndk { abiFilters 'arm64-v8a' }
+        targetSdk 37
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+    buildTypes {
+        benchmark {
+            debuggable true
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+}
+
+androidComponents {
+    beforeVariants(selector().all()) { variant ->
+        variant.enable = variant.buildType == 'benchmark'
+    }
+}
+
+dependencies {
+    implementation 'androidx.test:runner:1.7.0'
+    implementation 'androidx.test.ext:junit:1.3.0'
+    implementation 'androidx.test.uiautomator:uiautomator:2.3.0'
+    implementation 'androidx.benchmark:benchmark-macro-junit4:1.5.0'
+}

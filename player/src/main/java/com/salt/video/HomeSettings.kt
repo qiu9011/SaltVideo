@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -19,9 +20,22 @@ import com.moriafly.salt.ui.ItemOuterTitle
 import com.moriafly.salt.ui.ItemSwitcher
 import com.moriafly.salt.ui.ItemValue
 import com.moriafly.salt.ui.RoundedColumn
+import com.moriafly.salt.ui.SaltDynamicColors
+import com.moriafly.salt.ui.SaltTheme
+
+// Map SaltUI surfaces and text to the active palette. Switch colors stay stock: their off state needs a light thumb.
+@Composable
+private fun SettingsTheme(content: @Composable () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val mapped = SaltTheme.colors.copy(
+        text = scheme.onSurface, subText = scheme.onSurfaceVariant,
+        subBackground = scheme.surface.copy(alpha = .94f),
+    )
+    SaltTheme(configs = SaltTheme.configs, dynamicColors = SaltDynamicColors(mapped, mapped), content = content)
+}
 
 @Composable
-internal fun HomeSettings(openFile: () -> Unit, addTree: () -> Unit, requestAccess: () -> Unit) {
+internal fun HomeSettings(openFile: () -> Unit, addTree: () -> Unit, requestAccess: () -> Unit) = SettingsTheme {
     val options by Prefs.state.collectAsState()
     val status by Library.status.collectAsState()
     val context = LocalContext.current
@@ -32,7 +46,7 @@ internal fun HomeSettings(openFile: () -> Unit, addTree: () -> Unit, requestAcce
         HomeHeader("设置")
         LazyColumn(
             Modifier.widthIn(max = 720.dp).fillMaxWidth(),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = LocalHomeDockHeight.current + 24.dp),
         ) {
             item { AppearanceSettings(options) }
             item {
@@ -64,8 +78,14 @@ internal fun HomeSettings(openFile: () -> Unit, addTree: () -> Unit, requestAcce
                 }
             }
             item {
-                ItemOuterTitle(text = "解码与画质")
+                ItemOuterTitle(text = "GSY 解码与画质")
                 RoundedColumn {
+                    ItemSwitcher(
+                        text = "优先使用 mpv 解码",
+                        sub = "支持更多格式和 ASS 字幕样式，默认使用 Media3。杜比视界仍优先走系统 HDR 输出",
+                        state = options.preferMpv,
+                        onChange = { value -> Prefs.change { it.copy(preferMpv = value) } },
+                    )
                     ItemSwitcher(
                         text = "优先硬件解码",
                         sub = "关闭后优先使用可用的软件解码器",
@@ -73,14 +93,20 @@ internal fun HomeSettings(openFile: () -> Unit, addTree: () -> Unit, requestAcce
                         onChange = { value -> Prefs.change { it.copy(hardware = value) } },
                     )
                     ItemSwitcher(
+                        text = "FFmpeg 视频软解回退",
+                        sub = "硬解失败时改用软解，可能增加耗电和发热",
+                        state = options.softwareFallback,
+                        onChange = { value -> Prefs.change { it.copy(softwareFallback = value) } },
+                    )
+                    ItemSwitcher(
                         text = "优先高码率",
-                        sub = "自适应流选择最高可用码率，可能增加流量和耗电",
+                        sub = "网络视频选择最高可用码率，可能增加流量和耗电",
                         state = options.quality,
                         onChange = { value -> Prefs.change { it.copy(quality = value) } },
                     )
                     ItemSwitcher(
                         text = "允许 HDR 画质",
-                        sub = "关闭时优先选择同组 SDR 轨道，HDR 输出取决于设备和片源",
+                        sub = "关闭后优先选择 SDR 轨道，实际效果取决于屏幕和片源",
                         state = options.hdr,
                         onChange = { value -> Prefs.change { it.copy(hdr = value) } },
                     )

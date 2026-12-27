@@ -138,12 +138,8 @@ class RegressionPropertiesTest {
         }
     }
 
-    @Test fun rangesVersionsAndTruncatedContainers() {
+    @Test fun versionsAndTruncatedContainers() {
         repeat(3000) {
-            val n = random.nextLong(1,Long.MAX_VALUE)
-            val start = random.nextLong(n)
-            assertEquals(start until n, networkByteRange("bytes=$start-",n))
-            assertNull(networkByteRange("bytes=$n-",n))
             val patch = random.nextInt(10000)
             assertEquals(1, compareRelease("v1.0.${patch+1}", "1.0.$patch-dev"))
             assertEquals(-1, compareRelease("v1.0.$patch", "1.0.${patch+1}"))

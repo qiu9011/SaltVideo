@@ -7,17 +7,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -30,10 +29,6 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -58,7 +54,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.hierynomus.mssmb2.SMBApiException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -157,223 +152,196 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
 
     BackHandler(enabled = remote != null, onBack = ::goBack)
 
-    LazyColumn(
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item {
-            Text("网络", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-        }
-        val current = remote
-        if (current == null) {
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = direct, enabled = !busy, label = { Text("播放链接") },
-                        onClick = {
-                            direct = true
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        HomeHeader("网络")
+        LazyColumn(
+            Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+            contentPadding = PaddingValues(start = SaltSpace.Edge, end = SaltSpace.Edge, top = 6.dp,
+                bottom = LocalHomeDockHeight.current + 24.dp),
+            verticalArrangement = Arrangement.spacedBy(SaltSpace.Gap)
+        ) {
+            val current = remote
+            if (current == null) {
+                item {
+                    HomeSegments(listOf("播放链接", "连接服务器"), if (direct) 0 else 1, { index ->
+                        if (!busy) {
+                            direct = index == 0
                             error = null
                         }
-                    )
-                    FilterChip(
-                        selected = !direct, enabled = !busy, label = { Text("连接服务器") },
-                        onClick = {
-                            direct = false
-                            error = null
-                        }
-                    )
+                    }, Modifier.fillMaxWidth())
                 }
-            }
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    shape = RoundedCornerShape(22.dp)
-                ) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                item {
+                    SaltGroup {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                IconTile(if (direct) Icons.Outlined.Link else Icons.Outlined.Cloud)
+                                Column(Modifier.weight(1f)) {
+                                    Text(if (direct) "网络链接" else "媒体服务器",
+                                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(if (direct) "粘贴视频地址，直接开始播放" else "浏览局域网或远程目录中的视频",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            if (direct) {
+                                NetworkField(
+                                    link, { link = it }, "HTTP、HTTPS 或 M3U8 链接",
+                                    enabled = !busy, keyboardType = KeyboardType.Uri
+                                )
+                                Button(
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    enabled = link.isNotBlank() && !busy,
+                                    onClick = {
+                                        focus.clearFocus()
+                                        val url = networkHttpUrl(link)
+                                        if (url == null) {
+                                            error = "请输入有效的 HTTP 或 HTTPS 链接"
+                                        } else {
+                                            runWithLocalAccess(url.host) {
+                                                busy = false
+                                                val name = url.pathSegments.lastOrNull()?.takeIf { '.' in it } ?: "网络视频"
+                                                play(listOf(Clip(url.toString(), name)), 0)
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Outlined.PlayArrow, contentDescription = null)
+                                    Text("播放", Modifier.padding(start = 6.dp))
+                                }
+                            } else {
+                                HomeSegments(NetworkProtocol.entries.map { it.label }, protocol.ordinal, { index ->
+                                    val option = NetworkProtocol.entries[index]
+                                    if (!busy && option != protocol) {
+                                        protocol = option
+                                        address = ""
+                                        username = ""
+                                        password = ""
+                                        domain = ""
+                                        showPassword = false
+                                        error = null
+                                    }
+                                }, Modifier.fillMaxWidth())
+                                NetworkField(address, { address = it }, "服务器地址", protocol.example, !busy, KeyboardType.Uri)
+                                if (protocol == NetworkProtocol.FTP ||
+                                    (protocol == NetworkProtocol.WEB_DAV && address.trim().startsWith("http://",true))) {
+                                    Text("此连接会明文传输账号和密码。请只在可信网络使用，优先选择 HTTPS WebDAV。",
+                                        color=MaterialTheme.colorScheme.error, style=MaterialTheme.typography.bodySmall)
+                                }
+                                NetworkField(username, { username = it }, "用户名（可选）", enabled = !busy)
+                                OutlinedTextField(
+                                    value = password, onValueChange = { password = it },
+                                    label = { Text("密码（可选）") }, enabled = !busy, singleLine = true, shape = SaltShapes.Control,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showPassword = !showPassword }, enabled = !busy) {
+                                            Icon(
+                                                if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                                contentDescription = if (showPassword) "隐藏密码" else "显示密码"
+                                            )
+                                        }
+                                    }
+                                )
+                                if (protocol == NetworkProtocol.SMB) {
+                                    NetworkField(domain, { domain = it }, "域（可选）", enabled = !busy)
+                                }
+                                Button(
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    enabled = address.isNotBlank() && !busy,
+                                    onClick = {
+                                        focus.clearFocus()
+                                        try {
+                                            val target = makeNetworkRemote(protocol, address, username.trim(), password, domain.trim())
+                                            runWithLocalAccess(target.host) { load(target, emptyList()) }
+                                        } catch (failure: NetworkIssue) {
+                                            error = failure.display
+                                        }
+                                    }
+                                ) { Text(if (busy) "正在连接…" else "连接并浏览") }
+                            }
+                        }
+                    }
+                }
+            } else {
+                item {
+                    SaltGroup {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = ::goBack, enabled = !busy) {
                                 Icon(
-                                    if (direct) Icons.Outlined.Link else Icons.Outlined.Cloud,
-                                    contentDescription = null,
-                                    modifier = Modifier.padding(10.dp).size(22.dp),
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = if (path.isEmpty()) "返回连接页" else "上一级"
                                 )
                             }
-                            Text(
-                                if (direct) "网络链接" else "媒体服务器",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(current.host, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    if (path.isEmpty()) "根目录" else path.joinToString(" / "),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    // The current directory matters most when a deep path does not fit.
+                                    maxLines = 1, overflow = TextOverflow.StartEllipsis
+                                )
+                            }
+                            IconButton(onClick = { runWithLocalAccess(current.host) { load(current, path) } }, enabled = !busy) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = "刷新目录")
+                            }
                         }
-                        if (direct) {
-                            NetworkField(
-                                link, { link = it }, "HTTP、HTTPS 或 M3U8 链接",
-                                enabled = !busy, keyboardType = KeyboardType.Uri
-                            )
-                            Button(
-                                enabled = link.isNotBlank() && !busy,
-                                onClick = {
-                                    focus.clearFocus()
-                                    val url = networkHttpUrl(link)
-                                    if (url == null) {
-                                        error = "请输入有效的 HTTP 或 HTTPS 链接"
-                                    } else {
-                                        runWithLocalAccess(url.host) {
+                    }
+                }
+            }
+            if (busy) {
+                item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) }
+            }
+            error?.let { message ->
+                item {
+                    ErrorNotice(message)
+                }
+            }
+            if (current != null && !busy && entries.isEmpty() && error == null) {
+                item {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        IconTile(Icons.Outlined.Folder, 60.dp)
+                        Text("此目录没有可播放的媒体", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            if (current != null) {
+                val playable = entries.filter(NetworkEntry::isPlayable)
+                items(entries, key = { it.name }) { entry ->
+                    Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = .94f), shape = SaltShapes.Tile) {
+                        ListItem(
+                            modifier = Modifier.clickable(enabled = !busy) {
+                                if (entry.directory) {
+                                    runWithLocalAccess(current.host) { load(current, entry.path) }
+                                } else {
+                                    val start = playable.indexOf(entry)
+                                    if (start >= 0) {
+                                        runWithLocalAccess(current.host) {
                                             busy = false
-                                            val name = url.pathSegments.lastOrNull()?.takeIf { '.' in it } ?: "网络视频"
-                                            play(listOf(Clip(url.toString(), name)), 0)
+                                            play(NetworkSources.playlist(current, playable), start)
                                         }
                                     }
                                 }
-                            ) {
-                                Icon(Icons.Outlined.PlayArrow, contentDescription = null)
-                                Text("播放", Modifier.padding(start = 6.dp))
-                            }
-                        } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                NetworkProtocol.entries.forEach { option ->
-                                    FilterChip(
-                                        selected = option == protocol, enabled = !busy,
-                                        onClick = {
-                                            if (option != protocol) {
-                                                protocol = option
-                                                address = ""
-                                                username = ""
-                                                password = ""
-                                                domain = ""
-                                                showPassword = false
-                                                error = null
-                                            }
-                                        },
-                                        label = { Text(option.label) }
-                                    )
-                                }
-                            }
-                            NetworkField(address, { address = it }, "服务器地址", protocol.example, !busy, KeyboardType.Uri)
-                            if (protocol == NetworkProtocol.FTP ||
-                                (protocol == NetworkProtocol.WEB_DAV && address.trim().startsWith("http://",true))) {
-                                Text("此连接会明文传输账号和密码。请只在可信网络使用，优先选择 HTTPS WebDAV。",
-                                    color=MaterialTheme.colorScheme.error, style=MaterialTheme.typography.bodySmall)
-                            }
-                            NetworkField(username, { username = it }, "用户名（可选）", enabled = !busy)
-                            OutlinedTextField(
-                                value = password, onValueChange = { password = it },
-                                label = { Text("密码（可选）") }, enabled = !busy, singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { showPassword = !showPassword }, enabled = !busy) {
-                                        Icon(
-                                            if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                            contentDescription = if (showPassword) "隐藏密码" else "显示密码"
-                                        )
-                                    }
-                                }
-                            )
-                            if (protocol == NetworkProtocol.SMB) {
-                                NetworkField(domain, { domain = it }, "域（可选）", enabled = !busy)
-                            }
-                            FilledTonalButton(
-                                enabled = address.isNotBlank() && !busy,
-                                onClick = {
-                                    focus.clearFocus()
-                                    try {
-                                        val target = makeNetworkRemote(protocol, address, username.trim(), password, domain.trim())
-                                        runWithLocalAccess(target.host) { load(target, emptyList()) }
-                                    } catch (failure: NetworkIssue) {
-                                        error = failure.display
-                                    }
-                                }
-                            ) { Text("连接并浏览") }
-                        }
+                            },
+                            headlineContent = { Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = if (entry.directory || entry.size < 0) null else {
+                                { Text(android.text.format.Formatter.formatShortFileSize(context, entry.size)) }
+                            },
+                            leadingContent = {
+                                IconTile(if (entry.directory) Icons.Outlined.Folder else Icons.Outlined.PlayArrow,
+                                    40.dp, lemon = !entry.directory)
+                            },
+                            trailingContent = if (entry.directory) {
+                                { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null) }
+                            } else null,
+                            colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
                     }
-                }
-            }
-        } else {
-            item {
-                Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(18.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = ::goBack, enabled = !busy) {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = if (path.isEmpty()) "返回连接页" else "上一级"
-                            )
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(current.host, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                if (path.isEmpty()) "根目录" else path.joinToString(" / "),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(onClick = { runWithLocalAccess(current.host) { load(current, path) } }, enabled = !busy) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "刷新目录")
-                        }
-                    }
-                }
-            }
-        }
-        if (busy) {
-            item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        }
-        error?.let { message ->
-            item {
-                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.errorContainer) {
-                    Text(
-                        message, modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-            }
-        }
-        if (current != null && !busy && entries.isEmpty() && error == null) {
-            item {
-                Box(Modifier.fillMaxWidth().height(130.dp), contentAlignment = Alignment.Center) {
-                    Text("此目录没有可播放的媒体", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        if (current != null) {
-            val playable = entries.filter(NetworkEntry::isPlayable)
-            items(entries, key = { it.name }) { entry ->
-                Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(14.dp)) {
-                    ListItem(
-                        modifier = Modifier.clickable(enabled = !busy) {
-                            if (entry.directory) {
-                                runWithLocalAccess(current.host) { load(current, entry.path) }
-                            } else {
-                                val start = playable.indexOf(entry)
-                                if (start >= 0) {
-                                    runWithLocalAccess(current.host) {
-                                        busy = false
-                                        play(NetworkSources.playlist(current, playable), start)
-                                    }
-                                }
-                            }
-                        },
-                        headlineContent = { Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                        supportingContent = if (entry.directory || entry.size < 0) null else {
-                            { Text(android.text.format.Formatter.formatShortFileSize(context, entry.size)) }
-                        },
-                        leadingContent = {
-                            Icon(
-                                if (entry.directory) Icons.Outlined.Folder else Icons.Outlined.PlayArrow,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        trailingContent = if (entry.directory) {
-                            { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null) }
-                        } else null,
-                        colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                    )
                 }
             }
         }
@@ -393,6 +361,7 @@ private fun NetworkField(
         value = value, onValueChange = onChange, label = { Text(label) },
         placeholder = hint?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
         modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = enabled,
+        shape = SaltShapes.Control,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType)
     )
 }
@@ -414,10 +383,5 @@ private fun networkError(failure: Exception): String = when (failure) {
     is UnknownHostException -> "找不到服务器，请检查地址"
     is SocketTimeoutException -> "连接超时，请检查服务器和网络"
     is SSLException -> "无法验证 HTTPS 服务器证书或建立安全连接"
-    is SMBApiException -> when (failure.status.name) {
-        "STATUS_LOGON_FAILURE", "STATUS_ACCESS_DENIED", "STATUS_WRONG_PASSWORD" -> "SMB 拒绝访问，请检查账号及共享权限"
-        "STATUS_BAD_NETWORK_NAME", "STATUS_OBJECT_NAME_NOT_FOUND", "STATUS_OBJECT_PATH_NOT_FOUND" -> "找不到 SMB 共享或目录"
-        else -> "无法读取 SMB 目录"
-    }
     else -> "无法连接或读取目录，请检查服务器地址、网络和访问权限"
 }

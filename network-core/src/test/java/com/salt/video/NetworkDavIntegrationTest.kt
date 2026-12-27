@@ -45,7 +45,7 @@ class NetworkDavIntegrationTest {
             val unauthorized = makeNetworkRemote(NetworkProtocol.WEB_DAV, fixture.root, "viewer", "wrong", "")
             assertThrows(NetworkIssue::class.java) { unauthorized.list(emptyList()) }
 
-            val remote = makeNetworkRemote(NetworkProtocol.WEB_DAV, fixture.root, "viewer", "example", "")
+            val remote = makeNetworkRemote(NetworkProtocol.WEB_DAV, fixture.root, "viewer", "example", "") as MediaRemote
             val folder = remote.list(emptyList()).single()
             assertEquals(NetworkEntry(listOf("Films"), directory = true), folder)
 
@@ -58,7 +58,13 @@ class NetworkDavIntegrationTest {
                 clip
             )
             assertEquals(10L, remote.size(clip))
-            assertArrayEquals("2345".toByteArray(), remote.read(clip, 2, 5).use { it.readBytes() })
+            NetworkRangeReader(NetworkFile(remote, clip), 2, 4).use { reader ->
+                val buffer = ByteArray(8)
+                var used = 0
+                while (reader.remaining > 0) used += reader.read(buffer, used, buffer.size - used)
+                assertArrayEquals("2345".toByteArray(), buffer.copyOf(used))
+                assertEquals(-1, reader.read(buffer, 0, buffer.size))
+            }
             assertEquals(
                 listOf(
                     "PROPFIND /dav/ 1", "PROPFIND /dav/ 1", "PROPFIND /dav/Films/ 1",

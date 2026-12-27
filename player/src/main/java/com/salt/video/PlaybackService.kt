@@ -12,13 +12,18 @@ import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class PlaybackService : MediaSessionService() {
-    companion object { val current = MutableStateFlow<Engine?>(null) }
+    companion object {
+        private val connection = MutableStateFlow<PlaybackController?>(null)
+        val current = connection.asStateFlow()
+    }
     private lateinit var session: MediaSession
-    private lateinit var engine: Engine
+    private lateinit var playback: PlaybackSession
+    private val options get() = (application as VideoApp).options
     private val sound by lazy { getSystemService(AudioManager::class.java) }
-    private var restore = false
+    private val gate = FocusGate()
     private val focus by lazy {
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(android.media.AudioAttributes.Builder()
@@ -27,56 +32,57 @@ class PlaybackService : MediaSessionService() {
             .setWillPauseWhenDucked(true)
             .setOnAudioFocusChangeListener { change ->
                 if (change == AudioManager.AUDIOFOCUS_GAIN) {
-                    if (restore) engine.pause(false)
-                    restore = false
+                    if (gate.regained()) playback.pause(false)
                 } else {
-                    restore = engine.ui.value.playing && change != AudioManager.AUDIOFOCUS_LOSS
-                    engine.pause(true, true)
+                    gate.lost(change == AudioManager.AUDIOFOCUS_LOSS, playback.ui.value.playing)
+                    playback.pause(true, true)
                 }
             }.build()
     }
-    fun acquire() = sound.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    fun acquire() = (sound.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        .also { if (it) gate.release() }
     fun abandon() {
-        restore = false
+        gate.release()
         sound.abandonAudioFocusRequest(focus)
     }
     private val noisy = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) { engine.pause(true) }
+        override fun onReceive(context: Context, intent: Intent) { playback.pause(true) }
     }
     override fun onCreate() {
         super.onCreate()
-        engine = Engine(this)
-        val adapter = SessionPlayer(engine)
-        engine.invalidate = adapter::update
+        playback = PlaybackSession(ServiceHost(this), options)
+        val adapter = SessionPlayer(playback)
+        playback.invalidate = adapter::update
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
             .setAction("com.salt.video.PLAYER"), PendingIntent.FLAG_IMMUTABLE)
         session = MediaSession.Builder(this, adapter).setSessionActivity(open).build()
         androidx.core.content.ContextCompat.registerReceiver(this, noisy,
             IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
-        current.value = engine
+        connection.value = playback
     }
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (!Prefs.state.value.background || !engine.ui.value.playing) {
-            engine.stop()
+        if (!options.state.value.background || !playback.ui.value.playing) {
+            playback.stop()
             stopSelf()
         } else super.onTaskRemoved(rootIntent)
     }
     override fun onDestroy() {
-        current.value = null
+        if (connection.value === playback) connection.value = null
         unregisterReceiver(noisy)
+        playback.invalidate = {}
         session.release()
         session.player.release()
-        engine.destroy()
+        playback.destroy()
         super.onDestroy()
     }
 }
 
-private class SessionPlayer(val engine: Engine) : SimpleBasePlayer(Looper.getMainLooper()) {
+private class SessionPlayer(val playback: PlaybackCommands) : SimpleBasePlayer(Looper.getMainLooper()) {
     fun update() = invalidateState()
     override fun getState(): State {
-        val s = engine.ui.value
+        val s = playback.ui.value
         val clip = s.clip
         val commands = Player.Commands.Builder().addAll(
             COMMAND_PLAY_PAUSE, COMMAND_GET_CURRENT_MEDIA_ITEM, COMMAND_GET_METADATA,
@@ -105,14 +111,14 @@ private class SessionPlayer(val engine: Engine) : SimpleBasePlayer(Looper.getMai
         return b.build()
     }
     override fun handleSetPlayWhenReady(playWhenReady: Boolean) =
-        Futures.immediateVoidFuture().also { engine.pause(!playWhenReady) }
-    override fun handleStop() = Futures.immediateVoidFuture().also { engine.stop() }
+        Futures.immediateVoidFuture().also { playback.pause(!playWhenReady) }
+    override fun handleStop() = Futures.immediateVoidFuture().also { playback.stop() }
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int) =
         Futures.immediateVoidFuture().also {
             when (seekCommand) {
-                COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> engine.step(1)
-                COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> engine.step(-1)
-                else -> engine.seek(positionMs.coerceAtLeast(0))
+                COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> playback.step(1)
+                COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> playback.step(-1)
+                else -> playback.seek(positionMs.coerceAtLeast(0))
             }
         }
 }

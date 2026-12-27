@@ -79,7 +79,7 @@ internal fun LemonTimeline(
     val pressed by interaction.collectIsPressedAsState()
     val dragged by interaction.collectIsDraggedAsState()
     val scale by animateFloatAsState(
-        if (pressed || dragged) 1.45f else 1f,
+        if (pressed || dragged) 1.5f else 1f,
         animationSpec = spring(dampingRatio = .72f, stiffness = 550f), label = "进度指示大小"
     )
     val length = duration.coerceAtLeast(1).toFloat()
@@ -95,20 +95,20 @@ internal fun LemonTimeline(
         onValueChangeFinished = onCommit,
         enabled = duration > 0,
         interactionSource = interaction,
-        modifier = modifier.height(48.dp).semantics { contentDescription = "播放进度" },
+        modifier = modifier.height(40.dp).semantics { contentDescription = "播放进度" },
         thumb = {
-            if (duration > 0) LemonSlice(Modifier.size(15.dp).graphicsLayer {
+            if (duration > 0) LemonSlice(Modifier.size(16.dp).graphicsLayer {
                 scaleX = scale
                 scaleY = scale
                 rotationZ = (scale - 1f) * 60f
             })
         },
         track = { slider ->
-            Canvas(Modifier.fillMaxWidth().height(2.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(4.dp)) {
                 val rtl = layoutDirection == LayoutDirection.Rtl
                 val start = if (rtl) size.width else 0f
                 val end = size.width - start
-                val width = 1.7.dp.toPx()
+                val width = 2.4.dp.toPx() * (1f + (scale - 1f) * .7f)
                 drawLine(Color.White.copy(.28f), Offset(start, center.y),
                     Offset(end, center.y), width, StrokeCap.Round)
                 val played = slider.value

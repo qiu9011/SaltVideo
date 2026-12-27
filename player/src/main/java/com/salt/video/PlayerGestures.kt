@@ -60,7 +60,7 @@ internal fun orientationTarget(pinned: Int?, manual: Int?, automatic: Int?, orig
     pinned ?: manual ?: automatic ?: original.takeUnless { loading }
 
 @Composable
-fun rememberPlayerOrientation(now: Now): PlayerOrientation {
+fun rememberPlayerOrientation(now: Now, allowRotation: Boolean): PlayerOrientation {
     val activity = checkNotNull(LocalActivity.current)
     val config = LocalConfiguration.current
     val original = remember(activity) { activity.requestedOrientation }
@@ -70,8 +70,8 @@ fun rememberPlayerOrientation(now: Now): PlayerOrientation {
     // Keep the current direction during preparation, especially between consecutive episodes.
     val target = orientationTarget(pinned, manual, automatic, original, now.loading)
     val windowed = activity.isInPictureInPictureMode || activity.isInMultiWindowMode
-    LaunchedEffect(activity, target, windowed, config.orientation) {
-        if (!windowed && target != null && activity.requestedOrientation != target) {
+    LaunchedEffect(activity, target, windowed, config.orientation, allowRotation) {
+        if (allowRotation && !windowed && target != null && activity.requestedOrientation != target) {
             activity.requestedOrientation = target
         }
     }
@@ -186,7 +186,7 @@ private enum class Motion { Seek, Brightness, Volume, Fast }
 
 @Composable
 fun BoxScope.PlayerGestures(
-    engine: Engine, now: Now, onToggle: () -> Unit, onReveal: () -> Unit,
+    engine: PlaybackController, now: Now, onToggle: () -> Unit, onReveal: () -> Unit,
     onSeekPreview: (Long?) -> Unit
 ) {
     val activity = checkNotNull(LocalActivity.current)

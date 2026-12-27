@@ -16,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -31,7 +32,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 @Composable
-fun BoxScope.VideoInfoPanel(engine: Engine, now: Now, progress: () -> Float, onDismiss: () -> Unit) {
+fun BoxScope.VideoInfoPanel(engine: PlaybackController, now: Now, progress: () -> Float, onDismiss: () -> Unit) {
     val clip = now.clip ?: return
     val context = LocalContext.current.applicationContext
     key(clip.uri) {
@@ -52,7 +53,7 @@ fun BoxScope.VideoInfoPanel(engine: Engine, now: Now, progress: () -> Float, onD
         BoxWithConstraints(Modifier.fillMaxSize().graphicsLayer { alpha = progress() }) {
             val wide = maxWidth > maxHeight
             val shade = listOf(
-                0f to Color.Transparent, .38f to Color.Black.copy(.77f), 1f to Color.Black.copy(.95f)
+                0f to Color.Transparent, .38f to Color(0xC4060A12), 1f to Color(0xEB060A12)
             ).toTypedArray()
             val brush = if (wide) Brush.horizontalGradient(*shade) else Brush.verticalGradient(*shade)
             Box(
@@ -90,6 +91,13 @@ fun BoxScope.VideoInfoPanel(engine: Engine, now: Now, progress: () -> Float, onD
                     }
                 }
                 LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(12.dp, 4.dp, 12.dp, 28.dp)) {
+                    if (now.playbackRoute.isNotBlank()) item {
+                        Text(now.playbackRoute, color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(bottom = 4.dp).clip(SaltShapes.Control)
+                                .background(MaterialTheme.colorScheme.primary.copy(.12f))
+                                .padding(horizontal = 12.dp, vertical = 7.dp))
+                    }
                     item { RenderStats(engine, now.playing) }
                     items(sections, key = { it.name }) { section ->
                         Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
@@ -117,7 +125,7 @@ fun BoxScope.VideoInfoPanel(engine: Engine, now: Now, progress: () -> Float, onD
 }
 
 @Composable
-private fun RenderStats(engine: Engine, playing: Boolean) {
+private fun RenderStats(engine: PlaybackController, playing: Boolean) {
     val stats by produceState(engine.frameStats(), engine, playing) {
         do {
             value = engine.frameStats()
@@ -125,6 +133,7 @@ private fun RenderStats(engine: Engine, playing: Boolean) {
         } while (playing)
     }
     stats?.let {
-        Text(it, Modifier.padding(vertical = 8.dp), fontSize = 14.sp, color = Color.White)
+        Text(it, Modifier.padding(vertical = 8.dp), color = Color.White.copy(.86f),
+            style = LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 21.sp, fontFeatureSettings = "tnum"))
     }
 }
