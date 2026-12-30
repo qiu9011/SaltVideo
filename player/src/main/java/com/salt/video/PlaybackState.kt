@@ -5,6 +5,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.text.Cue
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlin.time.TimeSource
 
 data class Now(
     val queue: List<Clip> = emptyList(), val index: Int = 0,
@@ -44,6 +45,7 @@ internal class PlaybackState(
     val progress = clock.asStateFlow()
     private val controlsVisible = MutableStateFlow(false)
     private var lastSave = 0L
+    private var checkpoint = TimeSource.Monotonic.markNow()
     var loaded = false
     var state: Now
         get() = ui.value
@@ -65,6 +67,7 @@ internal class PlaybackState(
     // Surface and turn the screen twice during every backend change.
     fun begin(previous: Now, position: Long, subtitle: String?, route: String) {
         lastSave = 0
+        checkpoint = TimeSource.Monotonic.markNow()
         loaded = false
         publish(Now(previous.queue, previous.index, playing = previous.playing, loading = true,
             position = position.coerceAtLeast(0), duration = previous.duration.takeIf { it > 0 } ?: previous.clip?.duration ?: 0,
@@ -75,7 +78,12 @@ internal class PlaybackState(
     // Until a backend is ready its position says nothing, so there is nothing to store.
     fun save(completed: Boolean = false) {
         if (!loaded) return
-        lastSave = if (completed) state.duration else currentPosition()
+        storePosition(if (completed) state.duration else currentPosition(), completed)
+    }
+
+    private fun storePosition(position: Long, completed: Boolean) {
+        lastSave = position
+        checkpoint = TimeSource.Monotonic.markNow()
         state.clip?.let { store(it.copy(duration=state.duration), lastSave, completed) }
     }
 
@@ -89,16 +97,19 @@ internal class PlaybackState(
                 }
             }.distinctUntilChanged().collectLatest { interval ->
                 if (interval == 0L) return@collectLatest
-                // mpv reports time in steps of up to two seconds, so a hidden 15 s tick may
-                // see slightly less than 15 s of progress. Do not wait for another round.
-                val due = if (interval < 15_000) 15_000 else 1_000
+                // Hiding the controls must neither write history nor restart the save timer.
+                if (interval == 15_000L) delay(interval - checkpoint.elapsedNow().inWholeMilliseconds)
                 while (isActive) {
                     // The session extrapolates progress between updates. Resume fast ticks on reveal.
                     if (loaded) {
                         val t = currentPosition()
                         ui.value = state.copy(position=t)
                         clock.value = t
-                        if (kotlin.math.abs(t-lastSave) >= due) { save(); invalidate() }
+                        val advanced = kotlin.math.abs(t - lastSave)
+                        if (advanced >= 15_000 || (interval == 15_000L && advanced >= 1_000)) {
+                            storePosition(t, false)
+                            invalidate()
+                        }
                     }
                     delay(interval)
                 }

@@ -1,6 +1,6 @@
 # 给后续开发者 / Agent 的交接说明
 
-当前版本 `0.4.1-beta`（versionCode 9），minSdk 31，仅打包 `arm64-v8a`。包名 `io.github.qiu9011.saltvideo`。
+当前版本 `0.4.2-beta`（versionCode 10），minSdk 31，仅打包 `arm64-v8a`。包名 `io.github.qiu9011.saltvideo`。
 本文件说明 0.4.0-beta 这一轮做了什么、代码怎么分层、哪些约定不能破坏、怎么验证和继续做。
 更早的历史见 `README.md` 与 `player/VERIFICATION.md`。
 
@@ -8,10 +8,10 @@
 
 - JDK 21、Android SDK 37.1、Gradle Wrapper（离线可加 `--offline`）。
 - 单测：`:player:testDebugUnitTest :network-core:testDebugUnitTest`。SQLite 相关 3 项需要环境变量
-  `SALT_SQLITE_JAR` 指向 `sqlite-jdbc-3.41.2.2.jar`，否则会跳过。当前共 185 项（player 148、network-core 37）。
+  `SALT_SQLITE_JAR` 指向 `sqlite-jdbc-3.41.2.2.jar`，否则会跳过。当前共 203 项（player 166、network-core 37）。
 - 完整检查：`:player:assembleDebug :player:assembleRelease :player:lintDebug :benchmark:assembleBenchmark :player:assembleBenchmark`，
   再跑 `python player/verify_packages.py`（校验两个 APK 的 14 个 ARM64 原生库与清单主题）。
-- Release 未配置发行签名，产物是 `player-release-unsigned.apk`；对外测试包沿用调试签名（`player-debug.apk`）。
+- Release 默认未配置发行签名，产物是 `player-release-unsigned.apk`。0.4.2-beta 预发行包使用精简的 Release 构建，沿用 0.4.1-beta 的调试签名。
 - 数据库 schema 导出在 `player/schemas/com.salt.video.LibraryDatabase/{2,3}.json`，改表必须升版本并写迁移（`libraryUpgrade`）。
 - 真机验收工具不入库，在本地 `dist/`（已被 `.gitignore` 忽略）：`dist/claude-ui-20261227/lab.gradle` 注入隔离 buildType `lab`
   （applicationIdSuffix `.benchmark`，只含合成样片与检查代码），`ui.py` / `perf.py` / `push.py` 通过 ADB 驱动，

@@ -124,16 +124,16 @@ class MpvPolicyTest {
 
     @Test fun stallNeedsADueFrameAndWaitingPackets() {
         val watch = StallWatch(10_000)
-        assertFalse(watch.stuck(500, 0, true, 5.0))
-        assertFalse(watch.stuck(500, 9_999, true, 5.0))
-        assertTrue(watch.stuck(500, 10_000, true, 5.0))
-        assertFalse(watch.stuck(501, 10_001, true, 5.0))
+        assertFalse(watch.stuck(500, 0, true) { error("progress needs no cache query") })
+        assertFalse(watch.stuck(500, 9_999, true) { 5.0 })
+        assertTrue(watch.stuck(500, 10_000, true) { 5.0 })
+        assertFalse(watch.stuck(501, 10_001, true) { error("progress needs no cache query") })
         for (now in 11_000L..60_000L step 1000) {
-            assertFalse(watch.stuck(501, now, false, 5.0))
-            assertFalse(watch.stuck(501, now, true, .1))
-            assertFalse(watch.stuck(501, now, true, null))
+            assertFalse(watch.stuck(501, now, false) { error("paused") })
+            assertFalse(watch.stuck(501, now, true) { .1 })
+            assertFalse(watch.stuck(501, now, true) { null })
         }
-        assertFalse(watch.stuck(501, 61_000, true, 5.0))
+        assertFalse(watch.stuck(501, 61_000, true) { 5.0 })
     }
 
     @Test fun frameRateIsMeasuredFromProgressNotCopiedFromTheFile() {
@@ -151,8 +151,10 @@ class MpvPolicyTest {
         meter.observe(1000, 6000, 6, 60.0)
         assertNull(meter.rate)
         assertEquals(84.0, meter.frames, .001)
+        val snapshot = MpvStats("Surface 直出", 59.94, meter, 1, 2, true)
+        meter.observe(2000, 7000, 6, 60.0)
         assertEquals("mpv · Surface 直出 · 片源 59.94 fps · 累计约 84 帧 · 解码丢弃 1 帧 · 迟到 2 帧",
-            mpvStats("Surface 直出", 59.94, meter, 1, 2, true))
+            snapshot.label)
     }
 
     @Test fun missingTuningOptionIsSkippedButMissingOutputIsFatal() {

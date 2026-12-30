@@ -36,6 +36,7 @@ internal class GsyExoController(
     private var pitch = true
     private var decoder = ""
     private var audioDecoder = ""
+    private var localAudio: LocalAacRenderers? = null
     private var external: MediaItem.SubtitleConfiguration? = null
 
     fun configure(request: PlaybackRequest) {
@@ -53,7 +54,8 @@ internal class GsyExoController(
             .setPreferredTextLanguages("zh", "en")
             .setForceHighestSupportedBitrate(opts.quality).build()
         player.trackSelector = selector
-        player.rendererFactory = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+        localAudio = if (localMp4(request.url, request.clip.title)) LocalAacRenderers(context) else null
+        player.rendererFactory = (localAudio ?: DefaultRenderersFactory(context)).setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setMediaCodecSelector { mime, secure, tunnel ->
                 val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunnel)
@@ -127,6 +129,10 @@ internal class GsyExoController(
     }
 
     override fun onPlayerError(error: PlaybackException) {
+        if (!released && error is ExoPlaybackException && localAudio?.retryWithPlatform(error) == true) {
+            player.backend.prepare()
+            return
+        }
         val mime = (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType
         val video = error.errorCode in 4001..4006 && mime?.let(MimeTypes::isVideo) == true
         val unsupported = expectVideo && (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||

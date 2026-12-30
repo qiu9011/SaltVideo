@@ -311,6 +311,31 @@ class PlaybackSessionTest {
         assertEquals(0L, player.request.position)
     }
 
+    @Test fun hidingControlsDoesNotFlushHistoryButPauseStillDoes() {
+        val session = session()
+        session.open(clips, 0, 0)
+        player.ready()
+        log.clear()
+        repeat(3) {
+            session.showControls(true)
+            player.position += 2_000
+            session.showControls(false)
+        }
+        assertTrue(log.none { it.startsWith("save") })
+        session.pause(true)
+        assertEquals(1, log.count { it == "save remote://0 6000 false" })
+    }
+
+    @Test fun repeatedVisibilityNotificationsDoNotReachTheBackendTwice() {
+        val output = PlaybackOutput()
+        val changes = mutableListOf<Boolean>()
+        output.visibility = { changes += it }
+        output.showControls(true)
+        output.showControls(false)
+        output.showControls(false)
+        assertEquals(listOf(true, false), changes)
+    }
+
     @Test fun ticksReachProgressWithoutChangingStatus() = runBlocking {
         val session = session(coroutineContext[ContinuationInterceptor] as CoroutineDispatcher)
         session.open(clips, 0, 0)

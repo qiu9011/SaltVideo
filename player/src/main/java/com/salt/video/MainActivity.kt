@@ -234,7 +234,7 @@ class MainActivity : ComponentActivity() {
                                         file.launch(arrayOf("video/*","audio/*","application/x-matroska"))
                                     } },
                                     { launchDocument(this@MainActivity) { folder.launch(null) } },
-                                    ::ask
+                                    ::ask, visible = !covered || closing || returning
                                 )
                             }
                         }

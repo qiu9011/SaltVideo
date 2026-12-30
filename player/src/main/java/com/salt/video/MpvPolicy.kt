@@ -136,8 +136,8 @@ internal class SeekMerger(private val quiet: Long = 250L, private val patience: 
 internal class StallWatch(private val limit: Long = 10_000L) {
     private var position = -1L
     private var since = 0L
-    fun stuck(position: Long, now: Long, due: Boolean, cached: Double?): Boolean {
-        if (!due || cached == null || cached < .5 || position != this.position) {
+    fun stuck(position: Long, now: Long, due: Boolean, cached: () -> Double?): Boolean {
+        if (position != this.position || !due || (cached() ?: 0.0) < .5) {
             this.position = position
             since = now
             return false
@@ -190,10 +190,14 @@ internal fun mpvSummary(
     decoder?.let { "候选 $it" }, if (hdr && hdrProfile == false) "解码器未声明 HDR10 档次" else null,
 ).joinToString(" · ")
 
-internal fun mpvStats(output: String, source: Double?, meter: FrameMeter, decoder: Int, late: Int, direct: Boolean): String {
-    fun fps(value: Double) = String.format(java.util.Locale.ROOT, "%.2f", value).trimEnd('0').trimEnd('.')
-    return listOfNotNull("mpv · $output", source?.let { "片源 ${fps(it)} fps" },
-        meter.rate?.let { "送显约 ${fps(it)} fps" },
-        meter.frames.takeIf { it >= 1 }?.let { "累计约 ${it.toLong()} 帧" },
-        "解码丢弃 $decoder 帧", (if (direct) "迟到" else "渲染丢弃") + " $late 帧").joinToString(" · ")
+// Snapshot the worker's counters. Only format them when the info panel or a log asks.
+internal class MpvStats(output: String, source: Double?, meter: FrameMeter, decoder: Int, late: Int, direct: Boolean) {
+    private val rate = meter.rate
+    private val frames = meter.frames.toLong()
+    val label by lazy {
+        fun fps(value: Double) = String.format(java.util.Locale.ROOT, "%.2f", value).trimEnd('0').trimEnd('.')
+        listOfNotNull("mpv · $output", source?.let { "片源 ${fps(it)} fps" },
+            rate?.let { "送显约 ${fps(it)} fps" }, frames.takeIf { it >= 1 }?.let { "累计约 $it 帧" },
+            "解码丢弃 $decoder 帧", (if (direct) "迟到" else "渲染丢弃") + " $late 帧").joinToString(" · ")
+    }
 }

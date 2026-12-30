@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -130,6 +131,13 @@ private val homeNavigationConfiguration = SavedStateConfiguration {
 // Only scrollable content needs this clearance at its end. Keep the viewport full height.
 internal val LocalHomeDockHeight = compositionLocalOf { 0.dp }
 
+// Keep the last snapshot and list positions while playback covers the library.
+@Composable
+private fun <T> StateFlow<T>.homeState(visible: Boolean) =
+    produceState(remember(this) { value }, this, visible) {
+        if (visible) collect { value = it }
+    }
+
 @OptIn(UnstableSaltUiApi::class)
 @Composable
 fun Home(
@@ -137,6 +145,7 @@ fun Home(
     openFile: () -> Unit,
     addTree: () -> Unit,
     requestAccess: () -> Unit,
+    visible: Boolean = true,
 ) {
     val options by Prefs.state.collectAsState()
     val navigator = rememberSaltNavigator(
@@ -146,9 +155,9 @@ fun Home(
     )
     val selected = navigator.navBackStack.firstOrNull() as? HomeRoute
     val videos by Library.videos.collectAsState()
-    val history by Library.history.collectAsState()
-    val favorites by Library.favorites.collectAsState()
-    val positions by Library.positions.collectAsState()
+    val history by Library.history.homeState(visible)
+    val favorites by Library.favorites.homeState(visible)
+    val positions by Library.positions.homeState(visible)
     val favoriteUris = remember(favorites) {
         favorites.mapTo(hashSetOf()) { it.uri }
     }

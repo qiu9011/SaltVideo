@@ -21,7 +21,16 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+
+// Room invalidates the entire activity query on each playback checkpoint.
+internal suspend fun whileActivityVisible(vararg lists: MutableStateFlow<*>, observe: suspend () -> Unit) {
+    combine(lists.map { it.subscriptionCount }) { counts -> counts.any { it > 0 } }
+        .distinctUntilChanged().collectLatest { visible -> if (visible) observe() }
+}
 
 object Library {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -92,14 +101,16 @@ object Library {
         }
         scope.launch {
             try {
-                dao.observeActivity().collect { rows ->
-                    val played = rows.filter { it.playedAt > 0 }
-                        .sortedWith(compareByDescending<VideoActivity> { it.playedAt }.thenBy { it.uri })
-                    mutableHistory.value = played.map(VideoActivity::clip)
-                    mutablePositions.value = played.associate { it.uri to it.position }
-                    mutableFavorites.value = rows.filter { it.favoriteAt > 0 }
-                        .sortedWith(compareByDescending<VideoActivity> { it.favoriteAt }.thenBy { it.uri })
-                        .map(VideoActivity::clip)
+                whileActivityVisible(mutableHistory, mutablePositions, mutableFavorites) {
+                    dao.observeActivity().collect { rows ->
+                        val played = rows.filter { it.playedAt > 0 }
+                            .sortedWith(compareByDescending<VideoActivity> { it.playedAt }.thenBy { it.uri })
+                        mutableHistory.value = played.map(VideoActivity::clip)
+                        mutablePositions.value = played.associate { it.uri to it.position }
+                        mutableFavorites.value = rows.filter { it.favoriteAt > 0 }
+                            .sortedWith(compareByDescending<VideoActivity> { it.favoriteAt }.thenBy { it.uri })
+                            .map(VideoActivity::clip)
+                    }
                 }
             } catch (failure: CancellationException) {
                 throw failure

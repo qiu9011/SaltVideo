@@ -36,12 +36,27 @@ internal class MpvDecoder(
     @Volatile private var retired = false
     @Volatile private var positionMs = 0L
     @Volatile private var drops = 0
-    @Volatile private var stats: String? = null
+    @Volatile private var stats: MpvStats? = null
     @Volatile private var mediaFormats = emptyList<Format>()
     private var player: MpvPlayer? = null
 
     private var parking: MpvPlaceholderSurface? = null
     private var output: Surface? = null
+    private var running = false
+    private var sourceFps: Double? = null
+    private var votedRate = 0f
+
+    private fun updateRate() {
+        val surface = output ?: return
+        if (surface === parking?.surface) return
+        val vote = videoRate(sourceFps?.toFloat() ?: 0f, rate, running && !caching)
+        if (vote != votedRate) {
+            surface.voteVideoRate(vote)
+            votedRate = vote
+        }
+    }
+
+    private val power by lazy { service.getSystemService(PowerManager::class.java) }
     private var subtitleOutput: Surface? = null
     private var generation = 0L
     private var subtitleGeneration = 0L
@@ -141,7 +156,6 @@ internal class MpvDecoder(
     }
 
     private fun budget(newDrops: Int): Boolean {
-        val power = service.getSystemService(PowerManager::class.java)
         return renderBudget(power.isPowerSaveMode, power.currentThermalStatus, newDrops, false).limited
     }
 
@@ -184,8 +198,11 @@ internal class MpvDecoder(
         val output = surface?.takeIf { it.isValid } ?: (parking
             ?: MpvPlaceholderSurface.create().also { parking = it }).surface
         subtitleOutput = subtitleOutput?.takeIf { it.isValid }
+        if (this.output !== output && votedRate != 0f) this.output?.voteVideoRate(0f)
+        votedRate = 0f
         this.output = output
         p.attachSurfaces(output, subtitleOutput, ++generation, subtitleGeneration)
+        updateRate()
     }
 
     fun setSurface(surface: Surface?) = command { attach(this, surface) }
@@ -204,9 +221,17 @@ internal class MpvDecoder(
     }
 
     fun volume(level: Float) = command { setProperty("volume", level.coerceIn(0f, 1f) * 100.0) }
-    fun play() = command { setProperty("pause", false); tick() }
+    fun play() = command {
+        setProperty("pause", false)
+        running = true
+        updateRate()
+        tick()
+    }
     fun pause() = command {
         setProperty("pause", true)
+        running = false
+        main.removeCallbacks(ticker)
+        updateRate()
         sample(this)
         meter.reset()
     }
@@ -214,6 +239,7 @@ internal class MpvDecoder(
         this@MpvDecoder.rate = rate
         setProperty("audio-pitch-correction", correct)
         setProperty("speed", rate)
+        updateRate()
         meter.reset()
     }
 
@@ -242,6 +268,7 @@ internal class MpvDecoder(
     }
 
     fun controlsVisible(visible: Boolean) = command {
+        if (controls == visible) return@command
         controls = visible
         placeSubtitles(this)
         if (ready) sample(this)
@@ -260,6 +287,8 @@ internal class MpvDecoder(
         val found = readMpvTracks(p, external?.second)
         hasVideo = found.hasVideo
         mediaFormats = found.formats
+        sourceFps = if (hasVideo) p.getDouble("container-fps") else null
+        updateRate()
         if (found.subtitle != subtitleCodec) {
             subtitleCodec = found.subtitle
             placeSubtitles(p)
@@ -327,12 +356,18 @@ internal class MpvDecoder(
             p.tune("framedrop", mpvFramedrop(direct, limit))
             if (!direct && range != DynamicRange.SDR) mpvToneMap(range, limit).forEach { (name, value) -> p.tune(name, value) }
         }
-        meter.observe(positionMs, now, drops, p.getDouble("estimated-vf-fps") ?: p.getDouble("container-fps"))
-        stats = mpvStats(outputLabel, p.getDouble("container-fps"), meter, decoder, late, direct)
+        if (running && hasVideo && sourceFps == null) {
+            sourceFps = p.getDouble("container-fps")
+            updateRate()
+        }
+        meter.observe(positionMs, now, drops, p.getDouble("estimated-vf-fps") ?: sourceFps)
+        stats = MpvStats(outputLabel, sourceFps, meter, decoder, late, direct)
         if (!direct || !hasVideo) return
-        val playing = p.getFlag("pause") == false && p.getFlag("paused-for-cache") != true
-        if (stall.stuck(positionMs, now, playing && p.getFlag("eof-reached") != true, p.getDouble("demuxer-cache-duration")))
-            fallback("硬件解码器没有响应")
+        val playing = running && p.getFlag("pause") == false && p.getFlag("paused-for-cache") != true
+        val stuck = stall.stuck(positionMs, now, playing) {
+            if (p.getFlag("eof-reached") == true) null else p.getDouble("demuxer-cache-duration")
+        }
+        if (stuck) fallback("硬件解码器没有响应")
         // Only sustained playback proves a decoder; many fail minutes after a good first frame.
         if (!playing) stableSince = -1 else if (stableSince < 0) stableSince = now
         else if (now - stableSince >= 30_000 && !blamed) HardwareVideo.worked(stream)
@@ -343,14 +378,15 @@ internal class MpvDecoder(
         override fun run() {
             if (retired) return
             command {
+                if (!running) return@command
                 sample(this)
-                if (!retired && getFlag("pause") != true) main.postDelayed(this@MpvDecoder.ticker, if (controls) 340L else if (limitedMode) 2100L else 1500L)
+                if (!retired) main.postDelayed(this@MpvDecoder.ticker, if (controls) 340L else if (limitedMode) 2100L else 1500L)
             }
         }
     }
     private fun tick() {
         main.removeCallbacks(ticker)
-        main.postDelayed(ticker, 380)
+        if (running) main.postDelayed(ticker, 380)
     }
 
     override fun onPropertyChange(change: PropertyChange) = command {
@@ -365,6 +401,7 @@ internal class MpvDecoder(
                     if (waiting) post { buffering() } else post { ready(duration, positionMs) }
                 }
                 caching = waiting
+                updateRate()
             }
         }
     }
@@ -407,9 +444,13 @@ internal class MpvDecoder(
     }
 
     private fun ended(p: MpvPlayer, event: MpvEvent.EndFile) {
+        main.removeCallbacks(ticker)
+        sourceFps = null
+        updateRate()
         seeks.clear()
         when (event.reason) {
             EndFileReason.Eof -> {
+                running = false
                 sample(p)
                 if (mpvEarlyEnd(remote, positionMs, duration, rate)) post { failed("网络连接中断，请重试") }
                 else post { ended() }
@@ -437,7 +478,7 @@ internal class MpvDecoder(
     fun formats() = mediaFormats
     fun position() = positionMs
     fun droppedFrames() = drops
-    fun frameStats() = stats
+    fun frameStats() = stats?.label
 
     fun release() {
         retired = true
@@ -446,6 +487,8 @@ internal class MpvDecoder(
         main.removeCallbacks(settle)
         mpvCommands.execute {
             try {
+                running = false
+                updateRate()
                 player?.close()
             } finally {
                 player = null

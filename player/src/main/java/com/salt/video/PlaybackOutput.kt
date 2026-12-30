@@ -14,6 +14,7 @@ internal class PlaybackOutput : VideoOutput {
     private var subtitleFraction = .053f
     private var controlsVisible = false
     override fun showControls(visible: Boolean) {
+        if (visible == controlsVisible) return
         controlsVisible = visible
         visibility(visible)
         player?.controlsVisible(visible)
