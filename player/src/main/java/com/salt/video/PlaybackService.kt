@@ -113,6 +113,8 @@ private class SessionPlayer(val playback: PlaybackCommands) : SimpleBasePlayer(L
     override fun handleSetPlayWhenReady(playWhenReady: Boolean) =
         Futures.immediateVoidFuture().also { playback.pause(!playWhenReady) }
     override fun handleStop() = Futures.immediateVoidFuture().also { playback.stop() }
+    // PlaybackService owns the session and destroys it once after the adapter is released.
+    override fun handleRelease() = Futures.immediateVoidFuture()
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int) =
         Futures.immediateVoidFuture().also {
             when (seekCommand) {

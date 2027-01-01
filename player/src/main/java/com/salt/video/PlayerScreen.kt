@@ -6,6 +6,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
@@ -115,6 +116,13 @@ fun PlayerScreen(engine: PlaybackController, now: Now, pip: Boolean, closing: Bo
     val activity = checkNotNull(LocalActivity.current)
     val window = activity.window
     val orientation = rememberPlayerOrientation(now, !closing && !pip)
+    val frames = remember(activity) { VideoFrameCapture(activity as ComponentActivity) }
+    val allowFrame = fullyCovered && !pip && !closing && now.hasFrame()
+    DisposableEffect(activity, engine, allowFrame) {
+        val host = activity as? MainActivity
+        if (allowFrame) host?.captureFrame = { frames.capture(engine) }
+        onDispose { host?.captureFrame = null }
+    }
     var show by remember(now.clip?.uri, now.index) { mutableStateOf(true) }
     var panel by remember { mutableStateOf(PlayerPanel.Speed) }
     var panelOpen by remember(now.clip?.uri, now.index) { mutableStateOf(false) }
@@ -183,10 +191,13 @@ fun PlayerScreen(engine: PlaybackController, now: Now, pip: Boolean, closing: Bo
                 SurfaceView(ctx).apply {
                     videoView = this
                     holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(h: SurfaceHolder) = Unit
+                        override fun surfaceCreated(h: SurfaceHolder) = frames.attach(h.surface)
                         override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, height: Int) =
                             engine.attach(h.surface, w, height)
-                        override fun surfaceDestroyed(h: SurfaceHolder) = engine.detach(h.surface)
+                        override fun surfaceDestroyed(h: SurfaceHolder) {
+                            frames.detach(h.surface)
+                            engine.detach(h.surface)
+                        }
                     })
                 }
             }, modifier = Modifier.align(Alignment.Center).aspectRatio(now.aspect))
@@ -229,6 +240,15 @@ fun PlayerScreen(engine: PlaybackController, now: Now, pip: Boolean, closing: Bo
             }
             val episodes = now.queue.size > 1
             val compact = maxWidth < (if (episodes) 380.dp else 284.dp)
+            AnimatedVisibility(controls && allowFrame, modifier = Modifier.align(Alignment.CenterEnd)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End)).padding(end = 12.dp),
+                enter = fadeIn(tween(160)), exit = fadeOut(tween(130))) {
+                Box(Modifier.background(shade.copy(alpha = .46f), androidx.compose.foundation.shape.CircleShape)) {
+                    Tool(Icons.Rounded.PhotoCamera, "截取当前帧") {
+                        if (allowFrame) frames.capture(engine)
+                    }
+                }
+            }
             AnimatedVisibility(controls, modifier = Modifier.align(Alignment.TopCenter),
                 enter = fadeIn(tween(160)) + slideInVertically(tween(220)) { -it / 3 },
                 exit = if (closing) fadeOut(tween(85)) else fadeOut(tween(130)) + slideOutVertically(tween(180)) { -it / 3 }) {

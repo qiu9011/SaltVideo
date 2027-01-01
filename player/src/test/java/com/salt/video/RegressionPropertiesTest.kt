@@ -139,6 +139,9 @@ class RegressionPropertiesTest {
     }
 
     @Test fun versionsAndTruncatedContainers() {
+        assertEquals(1, compareRelease("v0.4.3", "0.4.2-beta"))
+        assertEquals(1, compareRelease("v0.4.3", "0.4.3-beta"))
+        assertEquals(0, compareRelease("v0.4.3", "0.4.3"))
         repeat(3000) {
             val patch = random.nextInt(10000)
             assertEquals(1, compareRelease("v1.0.${patch+1}", "1.0.$patch-dev"))

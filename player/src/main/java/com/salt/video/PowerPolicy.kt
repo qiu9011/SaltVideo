@@ -125,6 +125,8 @@ internal class PowerMonitor(context: Context) {
     }
 }
 
+internal fun needsPlaybackWakeLock(video: Boolean, background: Boolean) = background || !video
+
 internal fun videoRate(fps: Float, speed: Double, playing: Boolean): Float {
     val rate = fps * speed.toFloat()
     return if (playing && rate.isFinite() && rate in 1f..480f) rate else 0f

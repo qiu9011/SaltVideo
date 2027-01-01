@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PowerPolicyTest {
+    @Test fun foregroundVideoCanUseTheWindowLockAlone() {
+        assertFalse(needsPlaybackWakeLock(video = true, background = false))
+        assertTrue(needsPlaybackWakeLock(video = true, background = true))
+        assertTrue(needsPlaybackWakeLock(video = false, background = false))
+        assertTrue(needsPlaybackWakeLock(video = false, background = true))
+    }
+
     @Test fun eachSignalSelectsItsTier() {
         assertEquals(PowerTier.Full, powerTier(PowerSignals()))
         for ((thermal, tier) in listOf(1 to PowerTier.Eased, 2 to PowerTier.Limited, 3 to PowerTier.Critical, 6 to PowerTier.Critical))

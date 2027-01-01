@@ -5,6 +5,7 @@ import android.content.*
 import android.content.res.Configuration
 import android.net.Uri
 import android.content.pm.ActivityInfo
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.onSizeChanged
@@ -82,6 +83,20 @@ internal fun waitForHomeRotation(restore: Int?, measured: Int, home: Int) =
     restore != null && measured != home
 
 class MainActivity : ComponentActivity() {
+    internal var captureFrame: (() -> Unit)? = null
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val capture = captureFrame
+        if (keyCode == KeyEvent.KEYCODE_CAMERA && capture != null && hasWindowFocus() && !pip) {
+            if (event.repeatCount == 0 && !event.isCanceled) capture()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        (keyCode == KeyEvent.KEYCODE_CAMERA && captureFrame != null && !pip) || super.onKeyUp(keyCode, event)
+
     private val playback by viewModels<PlaybackViewModel> { PlaybackViewModel.Factory }
     private val options get() = (application as VideoApp).options
     private val connection by lazy {

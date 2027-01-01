@@ -72,7 +72,11 @@ internal class GsyExoController(
             val backend = player.backend ?: return@post events.failed("GSY 初始化失败")
             backend.addListener(this)
             backend.addAnalyticsListener(this)
-            backend.setWakeMode(C.WAKE_MODE_LOCAL)
+            // The visible player already keeps the screen on. Keep a CPU lock for
+            // screen-off playback and sources that may be audio only.
+            if (needsPlaybackWakeLock(expectVideo, Prefs.state.value.background)) {
+                backend.setWakeMode(C.WAKE_MODE_LOCAL)
+            }
             initialized = true
             if (rate != 1.0) speed(rate, pitch)
             if (position > 0) player.seekTo(position)
