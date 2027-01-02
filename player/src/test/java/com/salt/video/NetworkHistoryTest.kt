@@ -4,6 +4,23 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class NetworkHistoryTest {
+    @Test fun linkNoteSurvivesReplayAndCanBeCleared() {
+        val link = NetworkRecord("https://example.org/movie?id=123#part")
+        val named = listOf(link).withRecent(link.copy(note = "  电影  ")).withRecent(link).single()
+        assertEquals("电影", named.title)
+        assertEquals("https://example.org/movie", named.displayAddress)
+        assertEquals(link, listOf(named).editRecord(named, named.copy(note = " "), null).single())
+    }
+
+    @Test fun renamingServerKeepsCredentialIdentityAndPin() {
+        val server = NetworkRecord("smb://nas/video", NetworkProtocol.SMB, "user", "work", "sealed", true)
+        val draft = server.copy(note = " 家里 ", sealedPassword = "")
+        val renamed = listOf(server).editRecord(server, draft, null).single()
+        assertEquals(server.copy(note = "家里"), renamed)
+        assertEquals(server.identity, renamed.identity)
+        assertEquals(renamed, listOf(renamed).withRecent(server).single())
+    }
+
     @Test fun editKeepsPositionPinAndFullUrl() {
         val a = NetworkRecord("https://example.org/a", pinned = true)
         val b = NetworkRecord("https://example.org/b", pinned = true)

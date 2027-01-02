@@ -79,8 +79,11 @@ internal fun NetworkHistoryRow(
             .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(record.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                Text(record.title, maxLines = if (record.note.isBlank()) 2 else 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyLarge)
+                if (record.note.isNotBlank()) Text(record.displayAddress,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (record.protocol != null) Text(record.detail,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

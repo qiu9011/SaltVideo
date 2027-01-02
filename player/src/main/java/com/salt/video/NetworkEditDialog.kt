@@ -24,6 +24,7 @@ internal fun NetworkEditDialog(
     dismiss: () -> Unit, save: (List<NetworkRecord>) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    var note by remember { mutableStateOf(original.note) }
     var address by remember { mutableStateOf(original.address) }
     var protocol by remember { mutableStateOf(original.protocol) }
     var username by remember { mutableStateOf(original.username) }
@@ -37,7 +38,7 @@ internal fun NetworkEditDialog(
     fun submit() {
         saving = true
         error = null
-        val draft = NetworkRecord(address, type, username, domain)
+        val draft = NetworkRecord(address, type, username, domain, note = note)
         val replacement = if (keepPassword) null else password
         scope.launch {
             try {
@@ -61,6 +62,7 @@ internal fun NetworkEditDialog(
         title = { Text(if (type == null) "编辑链接" else "编辑服务器") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                NetworkField(note, { note = it }, "备注名称（可选）", enabled = !saving)
                 if (type == null) {
                     NetworkField(address, { address = it }, "播放链接", enabled = !saving, keyboardType = KeyboardType.Uri)
                 } else {

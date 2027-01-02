@@ -74,6 +74,8 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
     val scope = rememberCoroutineScope()
     var direct by remember { mutableStateOf(true) }
     var protocol by remember { mutableStateOf(NetworkProtocol.WEB_DAV) }
+    var linkNote by remember { mutableStateOf("") }
+    var serverNote by remember { mutableStateOf("") }
     var link by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
@@ -145,7 +147,10 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
                     val saved = if (newPassword == null) connection else withContext(Dispatchers.IO) {
                         runCatching { ServerPasswords.seal(connection, newPassword) }.getOrNull()
                     }
-                    if (saved != null) updateHistory(records.withRecent(saved))
+                    if (saved != null) {
+                        updateHistory(records.withRecent(saved))
+                        serverNote = ""
+                    }
                     else error = "连接成功，但密码加密失败，本次未保存"
                 }
                 path = directory
@@ -161,7 +166,7 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
         }
     }
 
-    fun playLink(value: String) {
+    fun playLink(value: String, note: String = "") {
         focus.clearFocus()
         val url = networkHttpUrl(value)
         if (url == null) {
@@ -171,7 +176,8 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
         runWithLocalAccess(url.host) {
             busy = false
             val name = url.pathSegments.lastOrNull()?.takeIf { '.' in it } ?: "网络视频"
-            updateHistory(records.withRecent(NetworkRecord(url.toString())))
+            updateHistory(records.withRecent(NetworkRecord(url.toString(), note = note)))
+            linkNote = ""
             play(listOf(Clip(url.toString(), name)), 0)
         }
     }
@@ -259,10 +265,11 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
                                     link, { link = it }, "HTTP、HTTPS 或 M3U8 链接",
                                     enabled = !busy, keyboardType = KeyboardType.Uri
                                 )
+                                NetworkField(linkNote, { linkNote = it }, "备注名称（可选）", enabled = !busy)
                                 Button(
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                     enabled = link.isNotBlank() && !busy,
-                                    onClick = { playLink(link) }
+                                    onClick = { playLink(link, linkNote) }
                                 ) {
                                     Icon(Icons.Outlined.PlayArrow, contentDescription = null)
                                     Text("播放", Modifier.padding(start = 6.dp))
@@ -273,6 +280,7 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
                                     if (!busy && option != protocol) {
                                         protocol = option
                                         address = ""
+                                        serverNote = ""
                                         username = ""
                                         password = ""
                                         domain = ""
@@ -286,6 +294,7 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
                                     Text("此连接会明文传输账号和密码。请只在可信网络使用，优先选择 HTTPS WebDAV。",
                                         color=MaterialTheme.colorScheme.error, style=MaterialTheme.typography.bodySmall)
                                 }
+                                NetworkField(serverNote, { serverNote = it }, "备注名称（可选）", enabled = !busy)
                                 NetworkField(username, { username = it }, "用户名（可选）", enabled = !busy)
                                 OutlinedTextField(
                                     value = password, onValueChange = { password = it },
@@ -308,7 +317,7 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
                                 Button(
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                     enabled = address.isNotBlank() && !busy,
-                                    onClick = { connect(NetworkRecord(address.trim(), protocol, username.trim(), domain.trim()), password) }
+                                    onClick = { connect(NetworkRecord(address.trim(), protocol, username.trim(), domain.trim(), note = serverNote), password) }
                                 ) { Text(if (busy) "正在连接…" else "连接并浏览") }
                             }
                         }
@@ -365,9 +374,11 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
                             expanded = null
                             scope.launch { listState.scrollToItem(0) }
                             if (record.protocol == null) {
+                                linkNote = ""
                                 link = record.address
                                 playLink(record.address)
                             } else {
+                                serverNote = ""
                                 protocol = record.protocol
                                 address = record.address
                                 username = record.username
