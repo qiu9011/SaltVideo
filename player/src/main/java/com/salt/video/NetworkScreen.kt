@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -85,6 +86,19 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var onPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val listState = rememberLazyListState()
+    var expanded by remember(direct) { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<NetworkRecord?>(null) }
+    val history = remember(context) { NetworkHistory(context) }
+    var records by remember(history) { mutableStateOf(history.read()) }
+    val visibleRecords = remember(records, direct) {
+        records.filter { (it.protocol == null) == direct }
+    }
+
+    fun updateHistory(updated: List<NetworkRecord>) {
+        records = updated
+        history.write(updated)
+    }
 
     // orderedEntries puts all directories before playable files.
     val playable = remember(entries) {
@@ -118,7 +132,7 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
         }
     }
 
-    fun load(target: NetworkRemote, directory: List<String>) {
+    fun load(target: NetworkRemote, directory: List<String>, connection: NetworkRecord? = null, newPassword: String? = null) {
         busy = true
         error = null
         scope.launch {
@@ -127,6 +141,13 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
                     target.list(directory).orderedEntries()
                 }
                 remote = target
+                if (connection != null) {
+                    val saved = if (newPassword == null) connection else withContext(Dispatchers.IO) {
+                        runCatching { ServerPasswords.seal(connection, newPassword) }.getOrNull()
+                    }
+                    if (saved != null) updateHistory(records.withRecent(saved))
+                    else error = "连接成功，但密码加密失败，本次未保存"
+                }
                 path = directory
                 password = ""
                 showPassword = false
@@ -136,6 +157,45 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
                 error = networkError(failure)
             } finally {
                 busy = false
+            }
+        }
+    }
+
+    fun playLink(value: String) {
+        focus.clearFocus()
+        val url = networkHttpUrl(value)
+        if (url == null) {
+            error = "请输入有效的 HTTP 或 HTTPS 链接"
+            return
+        }
+        runWithLocalAccess(url.host) {
+            busy = false
+            val name = url.pathSegments.lastOrNull()?.takeIf { '.' in it } ?: "网络视频"
+            updateHistory(records.withRecent(NetworkRecord(url.toString())))
+            play(listOf(Clip(url.toString(), name)), 0)
+        }
+    }
+
+    fun connect(record: NetworkRecord, enteredPassword: String? = null) {
+        focus.clearFocus()
+        busy = true
+        error = null
+        scope.launch {
+            val secret = enteredPassword ?: withContext(Dispatchers.IO) {
+                runCatching { ServerPasswords.open(record) }.getOrNull()
+            }
+            if (secret == null) {
+                busy = false
+                error = "无法读取已保存的密码，请重新输入后连接"
+                return@launch
+            }
+            try {
+                val target = makeNetworkRemote(requireNotNull(record.protocol), record.address,
+                    record.username, secret, record.domain)
+                runWithLocalAccess(target.host) { load(target, emptyList(), record, enteredPassword) }
+            } catch (failure: NetworkIssue) {
+                busy = false
+                error = failure.display
             }
         }
     }
@@ -154,10 +214,19 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
 
     BackHandler(enabled = remote != null, onBack = ::goBack)
 
+    editing?.let { original ->
+        NetworkEditDialog(original, records, dismiss = { editing = null }) { updated ->
+            updateHistory(updated)
+            editing = null
+            error = null
+        }
+    }
+
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         HomeHeader("网络")
         LazyColumn(
             Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+            state = listState,
             contentPadding = PaddingValues(start = SaltSpace.Edge, end = SaltSpace.Edge, top = 6.dp,
                 bottom = LocalHomeDockHeight.current + 24.dp),
             verticalArrangement = Arrangement.spacedBy(SaltSpace.Gap)
@@ -193,19 +262,7 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
                                 Button(
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                     enabled = link.isNotBlank() && !busy,
-                                    onClick = {
-                                        focus.clearFocus()
-                                        val url = networkHttpUrl(link)
-                                        if (url == null) {
-                                            error = "请输入有效的 HTTP 或 HTTPS 链接"
-                                        } else {
-                                            runWithLocalAccess(url.host) {
-                                                busy = false
-                                                val name = url.pathSegments.lastOrNull()?.takeIf { '.' in it } ?: "网络视频"
-                                                play(listOf(Clip(url.toString(), name)), 0)
-                                            }
-                                        }
-                                    }
+                                    onClick = { playLink(link) }
                                 ) {
                                     Icon(Icons.Outlined.PlayArrow, contentDescription = null)
                                     Text("播放", Modifier.padding(start = 6.dp))
@@ -251,15 +308,7 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
                                 Button(
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                     enabled = address.isNotBlank() && !busy,
-                                    onClick = {
-                                        focus.clearFocus()
-                                        try {
-                                            val target = makeNetworkRemote(protocol, address, username.trim(), password, domain.trim())
-                                            runWithLocalAccess(target.host) { load(target, emptyList()) }
-                                        } catch (failure: NetworkIssue) {
-                                            error = failure.display
-                                        }
-                                    }
+                                    onClick = { connect(NetworkRecord(address.trim(), protocol, username.trim(), domain.trim()), password) }
                                 ) { Text(if (busy) "正在连接…" else "连接并浏览") }
                             }
                         }
@@ -301,6 +350,48 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
             error?.let { message ->
                 item {
                     ErrorNotice(message)
+                }
+            }
+            if (current == null && visibleRecords.isNotEmpty()) {
+                item {
+                    Text(if (direct) "已保存的链接" else "已保存的服务器",
+                        modifier = Modifier.padding(start = 8.dp, top = 6.dp),
+                        style = MaterialTheme.typography.titleSmall)
+                }
+                itemsIndexed(visibleRecords, key = { _, record -> record.identity }) { _, record ->
+                    NetworkHistoryRow(record, enabled = !busy, expanded = expanded == record.identity,
+                        expand = { expanded = if (it) record.identity else null },
+                        open = {
+                            expanded = null
+                            scope.launch { listState.scrollToItem(0) }
+                            if (record.protocol == null) {
+                                link = record.address
+                                playLink(record.address)
+                            } else {
+                                protocol = record.protocol
+                                address = record.address
+                                username = record.username
+                                domain = record.domain
+                                password = ""
+                                showPassword = false
+                                connect(record)
+                            }
+                        },
+                        edit = {
+                            expanded = null
+                            focus.clearFocus()
+                            editing = record
+                        },
+                        pin = {
+                            expanded = null
+                            updateHistory(records.togglePin(record))
+                            if (!record.pinned) scope.launch { listState.animateScrollToItem(3) }
+                        },
+                        remove = {
+                            expanded = null
+                            updateHistory(records - record)
+                        }
+                    )
                 }
             }
             if (current != null && !busy && entries.isEmpty() && error == null) {
@@ -351,7 +442,7 @@ fun NetworkScreen(play: (List<Clip>, Int) -> Unit) {
 }
 
 @Composable
-private fun NetworkField(
+internal fun NetworkField(
     value: String,
     onChange: (String) -> Unit,
     label: String,
